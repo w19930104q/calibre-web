@@ -257,6 +257,10 @@ class User(UserBase, Base):
     remote_auth_token = relationship('RemoteAuthToken', backref='user', lazy='dynamic')
     view_settings = Column(JSON, default={})
     kobo_only_shelves_sync = Column(Integer, default=0)
+    # Per-user quotas. 0 means unlimited. The columns are added to existing
+    # databases by migrate_user_table().
+    download_quota = Column(Integer, default=0, server_default='0', nullable=False)
+    shelf_quota = Column(Integer, default=0, server_default='0', nullable=False)
 
 
 if oauth_support:
@@ -310,6 +314,8 @@ class Anonymous(AnonymousUserMixin, UserBase):
         self.allowed_column_value = data.allowed_column_value
         self.view_settings = data.view_settings
         self.kobo_only_shelves_sync = data.kobo_only_shelves_sync
+        self.download_quota = data.download_quota
+        self.shelf_quota = data.shelf_quota
 
     def role_admin(self):
         return False
@@ -383,7 +389,7 @@ class BookShelf(Base):
     id = Column(Integer, primary_key=True)
     book_id = Column(Integer)
     order = Column(Integer)
-    shelf = Column(Integer, ForeignKey('shelf.id'))
+    shelf = Column(Integer, ForeignKey('shelf.id'), index=True)
     date_added = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
     def __repr__(self):
@@ -507,7 +513,7 @@ class Downloads(Base):
 
     id = Column(Integer, primary_key=True)
     book_id = Column(Integer)
-    user_id = Column(Integer, ForeignKey('user.id'))
+    user_id = Column(Integer, ForeignKey('user.id'), index=True)
 
     def __repr__(self):
         return '<Download %r' % self.book_id
@@ -615,6 +621,32 @@ def migrate_remote_auth_token_table(engine, _session):
             trans.commit()
 
 
+# Add per-user quota columns and the indexes used by the quota checks to existing databases.
+# A missing column makes the ORM query fail with OperationalError, which triggers the migration.
+def migrate_user_table(engine, _session):
+    try:
+        _session.query(User.download_quota).first()
+        _session.query(User.shelf_quota).first()
+        _session.commit()
+    except exc.OperationalError:  # Database is not compatible, quota columns are missing
+        with engine.connect() as conn:
+            trans = conn.begin()
+            if engine.dialect.name == 'sqlite':
+                conn.execute(text("ALTER TABLE user ADD COLUMN download_quota INTEGER NOT NULL DEFAULT 0"))
+                conn.execute(text("ALTER TABLE user ADD COLUMN shelf_quota INTEGER NOT NULL DEFAULT 0"))
+            else:
+                conn.execute(text("ALTER TABLE `user` ADD COLUMN `download_quota` INTEGER NOT NULL DEFAULT 0"))
+                conn.execute(text("ALTER TABLE `user` ADD COLUMN `shelf_quota` INTEGER NOT NULL DEFAULT 0"))
+            trans.commit()
+    # create_all only creates missing tables, so indexes have to be created explicitly for old databases
+    try:
+        for table in (Downloads.__table__, BookShelf.__table__):
+            for index in table.indexes:
+                index.create(bind=engine, checkfirst=True)
+    except exc.OperationalError as e:
+        log.debug("Quota index creation skipped: {}".format(e))
+
+
 # Migrate database to current version, has to be updated after every database change. Currently, migration from
 # maybe 4/5 versions back to current should work.
 # Migration is done by checking if relevant columns are existing, and then adding rows with SQL commands
@@ -624,6 +656,7 @@ def migrate_Database(_session):
     migrate_registration_table(engine, _session)
     migrate_user_session_table(engine, _session)
     migrate_remote_auth_token_table(engine, _session)
+    migrate_user_table(engine, _session)
 
 
 def clean_database(_session):
@@ -649,6 +682,74 @@ def update_download(book_id, user_id):
             session.commit()
         except exc.OperationalError:
             session.rollback()
+
+
+# Per-user download/shelf (favorite) quotas.
+# A quota value of 0 means unlimited. All checks are single, index-backed
+# aggregate queries (COUNT ... WHERE user_id = ?), so under concurrent load the
+# validation stays proportional to the existing book lookup instead of growing
+# into multi-query work.
+def get_download_quota(user_id, _session=None):
+    """Return the configured download quota for the user (0 = unlimited)."""
+    s = _session or session
+    return s.query(User.download_quota).filter(User.id == user_id).scalar() or 0
+
+
+def count_user_downloads(user_id, _session=None):
+    """Number of distinct books the user has downloaded."""
+    s = _session or session
+    return s.query(func.count(Downloads.id)).filter(Downloads.user_id == user_id).scalar() or 0
+
+
+def has_downloaded_book(user_id, book_id, _session=None):
+    """True if the user already downloaded this book, so re-downloading it does not consume quota."""
+    s = _session or session
+    return s.query(exists().where(
+        (Downloads.user_id == user_id) & (Downloads.book_id == book_id))).scalar()
+
+
+def check_download_quota(user_id, book_id=None, _session=None):
+    """
+    Return True if the user is still allowed to download.
+    A quota of 0 disables the limit. A book the user already downloaded can
+    always be downloaded again, so it never counts against the quota again.
+    """
+    s = _session or session
+    quota = get_download_quota(user_id, s)
+    if not quota:
+        return True
+    if book_id is not None and has_downloaded_book(user_id, book_id, s):
+        return True
+    return count_user_downloads(user_id, s) < quota
+
+
+def get_shelf_quota(user_id, _session=None):
+    """Return the configured shelf/favorites quota for the user (0 = unlimited)."""
+    s = _session or session
+    return s.query(User.shelf_quota).filter(User.id == user_id).scalar() or 0
+
+
+def count_user_shelf_books(user_id, _session=None):
+    """
+    Number of books stored on all shelves owned by the user. Shelf ownership is
+    taken from the shelf's user_id, so a single join is enough.
+    """
+    s = _session or session
+    return s.query(func.count(BookShelf.id)) \
+        .join(Shelf, Shelf.id == BookShelf.shelf) \
+        .filter(Shelf.user_id == user_id).scalar() or 0
+
+
+def check_shelf_quota(user_id, additional_books=0, _session=None):
+    """
+    Return True if the user may store additional_books more books on their
+    shelves. A quota of 0 disables the limit.
+    """
+    s = _session or session
+    quota = get_shelf_quota(user_id, s)
+    if not quota:
+        return True
+    return count_user_shelf_books(user_id, s) + additional_books <= quota
 
 
 # Delete non-existing downloaded books in calibre-web's own database

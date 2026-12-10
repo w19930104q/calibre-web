@@ -1552,6 +1552,8 @@ def edit_user(user_id):
                                  registered_oauth=oauth_check,
                                  mail_configured=config.get_mail_server_configured(),
                                  kobo_support=kobo_support,
+                                 download_usage=ub.count_user_downloads(content.id),
+                                 shelf_usage=ub.count_user_shelf_books(content.id),
                                  title=_("Edit User %(nick)s", nick=content.name),
                                  page="edituser")
 
@@ -2108,6 +2110,35 @@ def _db_configuration_result(error_flash=None, gdrive_error=None):
                                  title=_("Database Configuration"), page="dbconfig")
 
 
+def _parse_quota(value):
+    """Parse an admin supplied quota. Empty values mean unlimited (0)."""
+    if value is None or str(value).strip() == "":
+        return 0, None
+    try:
+        quota = int(str(value).strip())
+    except (TypeError, ValueError):
+        return 0, _("Quota has to be a whole number. Use 0 for unlimited.")
+    if quota < 0:
+        return 0, _("Quota cannot be negative. Use 0 for unlimited.")
+    return quota, None
+
+
+def _apply_user_quotas(to_save, content):
+    """
+    Apply the admin supplied download and shelf/favorites quotas to the user.
+    Returns an error message if validation fails, otherwise None.
+    """
+    download_quota, error = _parse_quota(to_save.get("download_quota"))
+    if error:
+        return error
+    shelf_quota, error = _parse_quota(to_save.get("shelf_quota"))
+    if error:
+        return error
+    content.download_quota = download_quota
+    content.shelf_quota = shelf_quota
+    return None
+
+
 def _handle_new_user(to_save, content, languages, translations, kobo_support):
     content.default_language = to_save["default_language"]
     content.locale = to_save.get("locale", content.locale)
@@ -2117,6 +2148,7 @@ def _handle_new_user(to_save, content, languages, translations, kobo_support):
         content.sidebar_view |= constants.DETAIL_RANDOM
 
     content.role = constants.selected_roles(to_save)
+    quota_error = _apply_user_quotas(to_save, content)
     try:
         if not to_save["name"] or not to_save["email"] or not to_save["password"]:
             log.info("Missing entries on new user")
@@ -2132,6 +2164,13 @@ def _handle_new_user(to_save, content, languages, translations, kobo_support):
             raise Exception(_("E-mail is not from valid domain"))
     except Exception as ex:
         flash(str(ex), category="error")
+        return render_title_template("user_edit.html", new_user=1, content=content,
+                                     config=config,
+                                     translations=translations,
+                                     languages=languages, title=_("Add new user"), page="newuser",
+                                     kobo_support=kobo_support, registered_oauth=oauth_check)
+    if quota_error:
+        flash(quota_error, category="error")
         return render_title_template("user_edit.html", new_user=1, content=content,
                                      config=config,
                                      translations=translations,
@@ -2253,6 +2292,9 @@ def _handle_edit_user(to_save, content, languages, translations, kobo_support):
                 content.name = check_username(to_save["name"])
             if to_save.get("kindle_mail") != content.kindle_mail:
                 content.kindle_mail = valid_email(to_save["kindle_mail"]) if to_save["kindle_mail"] else ""
+            quota_error = _apply_user_quotas(to_save, content)
+            if quota_error:
+                raise Exception(quota_error)
         except Exception as ex:
             log.error(ex)
             flash(str(ex), category="error")
@@ -2265,6 +2307,8 @@ def _handle_edit_user(to_save, content, languages, translations, kobo_support):
                                          content=content,
                                          config=config,
                                          registered_oauth=oauth_check,
+                                         download_usage=ub.count_user_downloads(content.id),
+                                         shelf_usage=ub.count_user_shelf_books(content.id),
                                          title=_("Edit User %(nick)s", nick=content.name),
                                          page="edituser")
     try:

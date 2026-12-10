@@ -1163,6 +1163,13 @@ def get_download_link(book_id, book_format, client):
     book_format = book_format.split(".")[0]
     book = calibre_db.get_filtered_book(book_id, allow_show_archived=True)
     if book:
+        # Enforce the per-user download quota before serving the file.
+        # Re-downloading an already recorded book never consumes quota again.
+        if current_user.is_authenticated and not ub.check_download_quota(int(current_user.id), book_id):
+            log.info("Download quota (%s) reached for user %s",
+                     ub.get_download_quota(int(current_user.id)), current_user.id)
+            abort(403, description=_("Download quota reached. Please remove some downloaded books "
+                                     "or contact your administrator to increase your quota."))
         data1 = calibre_db.get_book_format(book.id, book_format.upper())
         if data1:
             # collect downloaded books only for registered user and not for anonymous user

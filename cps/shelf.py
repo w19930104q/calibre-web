@@ -79,6 +79,17 @@ def add_to_shelf(shelf_id, book_id):
             return redirect(url_for('web.index'))
         return "%s is a invalid Book Id. Could not be added to Shelf" % book_id, 400
 
+    if not quota_allowed_for_shelf(shelf, 1):
+        log.error("Shelf quota reached for user %s", shelf.user_id)
+        message = _("Shelf/favorites quota reached (%(quota)s books). Please remove a book or ask your "
+                    "administrator to increase your quota.", quota=ub.get_shelf_quota(shelf.user_id))
+        if not xhr:
+            flash(message, category="error")
+            if "HTTP_REFERER" in request.environ:
+                return redirect(request.environ["HTTP_REFERER"])
+            return redirect(url_for('web.index'))
+        return message, 403
+
     shelf.books.append(ub.BookShelf(shelf=shelf.id, book_id=book_id, order=maxOrder + 1))
     shelf.last_modified = datetime.now(timezone.utc)
     try:
@@ -176,6 +187,13 @@ def search_to_shelf(shelf_id):
         if not books_for_shelf:
             log.error("Books are already part of {}".format(shelf.name))
             flash(_("Books are already part of the shelf: %(name)s", name=shelf.name), category="error")
+            return redirect(url_for('web.index'))
+
+        if not quota_allowed_for_shelf(shelf, len(books_for_shelf)):
+            log.error("Shelf quota reached for user %s", shelf.user_id)
+            flash(_("Shelf/favorites quota reached (%(quota)s books). Please remove a book or ask your "
+                    "administrator to increase your quota.", quota=ub.get_shelf_quota(shelf.user_id)),
+                  category="error")
             return redirect(url_for('web.index'))
 
         maxOrder = ub.session.query(func.max(ub.BookShelf.order)).filter(ub.BookShelf.shelf == shelf_id).first()[0] or 0
@@ -347,6 +365,19 @@ def check_shelf_edit_permissions(cur_shelf):
         log.info("User {} not allowed to edit public shelves".format(current_user.id))
         return False
     return True
+
+
+def quota_allowed_for_shelf(cur_shelf, additional_books):
+    """
+    Check the shelf owner's favorites quota. Private shelves belong to the
+    current user; public shelves are owned by the user who created them, and
+    every book on a user's shelves counts towards that user's quota.
+    A quota of 0 disables the limit.
+    """
+    if cur_shelf.is_public:
+        # Public shelves are an administration feature, not a personal collection.
+        return True
+    return ub.check_shelf_quota(cur_shelf.user_id, additional_books)
 
 
 def check_shelf_view_permissions(cur_shelf):

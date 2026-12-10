@@ -4815,3 +4815,47 @@ msgstr ""
 msgid "If this is a scheduled task, it will be re-ran during the next scheduled time."
 msgstr ""
 
+
+
+#: cps/admin.py:2120
+msgid "Quota has to be a whole number. Use 0 for unlimited."
+msgstr ""
+
+#: cps/admin.py:2122
+msgid "Quota cannot be negative. Use 0 for unlimited."
+msgstr ""
+
+#: cps/helper.py:1171 cps/web.py:1293
+msgid ""
+"Download quota reached. Please remove some downloaded books or contact "
+"your administrator to increase your quota."
+msgstr ""
+
+#: cps/shelf.py:84 cps/shelf.py:194
+#, python-format
+msgid ""
+"Shelf/favorites quota reached (%(quota)s books). Please remove a book or "
+"ask your administrator to increase your quota."
+msgstr ""
+
+#: cps/themes/caliblur/templates/user_edit.html:52 cps/themes/standard/templates/user_edit.html:59
+msgid "Download quota (max downloaded books, 0 = unlimited)"
+msgstr ""
+
+#: cps/themes/caliblur/templates/user_edit.html:57 cps/themes/standard/templates/user_edit.html:64
+msgid "Shelf/favorites quota (max books on your shelves, 0 = unlimited)"
+msgstr ""
+
+#: cps/themes/caliblur/templates/user_edit.html:63 cps/themes/standard/templates/user_edit.html:70
+msgid "Your quotas"
+msgstr ""
+
+#: cps/themes/caliblur/templates/user_edit.html:65 cps/themes/standard/templates/user_edit.html:72
+#, python-format
+msgid "Downloads: %(used)s / %(limit)s"
+msgstr ""
+
+#: cps/themes/caliblur/templates/user_edit.html:66 cps/themes/standard/templates/user_edit.html:73
+#, python-format
+msgid "Shelf/favorites: %(used)s / %(limit)s"
+msgstr ""

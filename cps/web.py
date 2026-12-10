@@ -1288,6 +1288,10 @@ def send_to_ereader(book_id, book_format, convert):
     if not config.get_mail_server_configured():
         return make_response(jsonify(type="danger", message=_("Please configure the SMTP mail settings first...")))
     elif current_user.kindle_mail:
+        if not ub.check_download_quota(int(current_user.id), book_id):
+            return make_response(jsonify(type="danger", message=_(
+                "Download quota reached. Please remove some downloaded books or contact your "
+                "administrator to increase your quota.")))
         result = send_mail(book_id, book_format, convert, current_user.kindle_mail, config.get_book_path(),
                            current_user.name)
         if result is None:
@@ -1591,6 +1595,8 @@ def change_profile(kobo_support, local_oauth_check, oauth_status, translations, 
                                      page="me",
                                      kobo_support=kobo_support,
                                      registered_oauth=local_oauth_check,
+                                     download_usage=ub.count_user_downloads(current_user.id),
+                                     shelf_usage=ub.count_user_shelf_books(current_user.id),
                                      oauth_status=oauth_status)
 
     val = 0
@@ -1640,6 +1646,8 @@ def profile():
                                  title=_("%(name)s's Profile", name=current_user.name),
                                  page="me",
                                  registered_oauth=local_oauth_check,
+                                 download_usage=ub.count_user_downloads(current_user.id),
+                                 shelf_usage=ub.count_user_shelf_books(current_user.id),
                                  oauth_status=oauth_status)
 
 

@@ -49,6 +49,26 @@
             {% endfor %}
         </select>
     </div>
+    {% if current_user and current_user.role_admin() and not profile %}
+    <div class="form-group">
+      <label for="download_quota">{{_('Download quota (max downloaded books, 0 = unlimited)')}}</label>
+      <input type="number" min="0" step="1" class="form-control" name="download_quota" id="download_quota"
+             value="{{ content.download_quota if content.download_quota != None else 0 }}">
+    </div>
+    <div class="form-group">
+      <label for="shelf_quota">{{_('Shelf/favorites quota (max books on your shelves, 0 = unlimited)')}}</label>
+      <input type="number" min="0" step="1" class="form-control" name="shelf_quota" id="shelf_quota"
+             value="{{ content.shelf_quota if content.shelf_quota != None else 0 }}">
+    </div>
+    {% elif content.id %}
+    <div class="form-group">
+      <label>{{_('Your quotas')}}</label>
+      <div class="form-control-static">
+        {{ _('Downloads: %(used)s / %(limit)s', used=download_usage, limit=(content.download_quota if content.download_quota else '∞')) }}<br>
+        {{ _('Shelf/favorites: %(used)s / %(limit)s', used=shelf_usage, limit=(content.shelf_quota if content.shelf_quota else '∞')) }}
+      </div>
+    </div>
+    {% endif %}
     {% if registered_oauth.keys()| length > 0 and not new_user and profile %}
       {% for id, name in registered_oauth.items() %}
     <div class="form-group">

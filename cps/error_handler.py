@@ -41,9 +41,14 @@ log = logger.create()
 
 def error_http(error):
     headers = {'WWW-Authenticate': 'Basic realm="calibre-web"'} if error.code == 401 else {}
+    # error.description holds the message passed to abort(); werkzeug uses the
+    # class-level description for plain aborts, so only surface custom messages
+    # (e.g. quota errors) to keep the existing pages unchanged.
+    error_description = error.description if error.description != type(error).description else ""
     return themed_render('http_error.html',
                          error_code="Error {0}".format(error.code),
                          error_name=error.name,
+                         error_description=error_description,
                          issue=False,
                          goto_admin=False,
                          unconfigured=not config.db_configured,
