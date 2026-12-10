@@ -257,7 +257,6 @@ $(function() {
                 "checkT": $('#autoupdate_titlesort').prop('checked')
             }),
             success: function success(data) {
-                let result = "";
                 $("#books-table").bootstrapTable("refresh");
                 $("#books-table").bootstrapTable("uncheckAll");
 
@@ -274,24 +273,25 @@ $(function() {
 
                 $("#flash_success").remove();
                 $("#flash_danger").remove();
-
-                if (!jQuery.isEmptyObject(data)) {
-                    data.forEach(function(item) {
-                        if (item.success === true) {
-                            result = "success";
-                        } else {
-                            result = "danger";
-                        }
-                        $(".navbar").after('<div class="row-fluid text-center">' +
-                            '<div id="flash_' + result + '" class="alert alert-' + result + '">' + item.msg + '</div>' +
-                            '</div>');
-                    });
+                if (data.success === true) {
+                    $(".navbar").after(
+                        '<div class="row-fluid text-center">'
+                        + '<div id="flash_success" class="alert alert-success">'
+                        + data.msg + '</div></div>'
+                    );
                 }
                 $(".table.table-striped").bootstrapTable("refresh");
-                // handleListServerResponse(data);
             },
-            error: function(data) {
-                handleListServerResponse([{type: "danger", message: data.responseText}]);
+            error: function(xhr) {
+                const data = xhr.responseJSON || {msg: xhr.responseText};
+                const failures = data.failures || [];
+                let message = data.msg || xhr.responseText;
+                if (failures.length > 0) {
+                    message += " " + failures.map(function(item) {
+                        return "#" + item.book_id + ": " + item.msg;
+                    }).join("; ");
+                }
+                handleListServerResponse([{type: "danger", message: message}]);
             }
         });
     });

@@ -675,6 +675,27 @@ msgstr ""
 msgid "Invalid request"
 msgstr ""
 
+#: cps/editbooks.py:299
+msgid "Invalid languages in request: %(languages)s"
+msgstr ""
+
+#: cps/helper.py:834
+#, python-format
+msgid "Rollback of book files failed: %(error)s"
+msgstr ""
+
+#: cps/editbooks.py:318
+msgid "Book metadata cannot be changed while a download is in progress"
+msgstr ""
+
+#: cps/tasks/convert.py:66
+msgid "Book conversion cannot start while metadata files are being renamed"
+msgstr ""
+
+#: cps/tasks/mail.py:171
+msgid "Book attachment cannot be read while metadata files are being renamed"
+msgstr ""
+
 #: cps/editbooks.py:320
 msgid "Changes successfully applied"
 msgstr ""

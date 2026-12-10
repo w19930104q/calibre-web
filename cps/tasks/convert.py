@@ -62,6 +62,15 @@ class TaskConvert(CalibreTask):
         self.results = dict()
 
     def run(self, worker_thread):
+        if not helper.book_file_locks.acquire_shared(self.book_id, timeout=30):
+            self._handleError(_("Book conversion cannot start while metadata files are being renamed"))
+            return
+        try:
+            self._run_locked(worker_thread)
+        finally:
+            helper.book_file_locks.release_shared(self.book_id)
+
+    def _run_locked(self, worker_thread):
         df_cover = None
         cur_book = None
         self.worker_thread = worker_thread

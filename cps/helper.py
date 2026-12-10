@@ -25,6 +25,8 @@ import re
 import regex
 import shutil
 import socket
+import threading
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 import requests
 import unidecode
@@ -70,6 +72,56 @@ from .epub_helper import get_content_opf, create_new_metadata_backup, updateEpub
 from .embed_helper import do_calibre_export
 
 log = logger.create()
+
+
+class BookFileLockManager:
+    """Coordinate file reads and in-process book file renames.
+
+    Calibre-Web serves the library from one application process; worker tasks run in background threads.
+    """
+
+    def __init__(self):
+        self._condition = threading.Condition()
+        self._shared_counts = defaultdict(int)
+        self._exclusive_holders = {}
+
+    def acquire_shared(self, book_id, timeout=None):
+        with self._condition:
+            if not self._condition.wait_for(
+                lambda: book_id not in self._exclusive_holders, timeout=timeout
+            ):
+                return False
+            self._shared_counts[book_id] += 1
+            return True
+
+    def release_shared(self, book_id):
+        with self._condition:
+            if self._shared_counts[book_id] <= 0:
+                raise RuntimeError("Shared book file lock was not held")
+            self._shared_counts[book_id] -= 1
+            if self._shared_counts[book_id] == 0:
+                del self._shared_counts[book_id]
+                self._condition.notify_all()
+
+    def acquire_exclusive(self, book_id, timeout=None):
+        with self._condition:
+            if not self._condition.wait_for(
+                lambda: book_id not in self._exclusive_holders and self._shared_counts[book_id] == 0,
+                timeout=timeout
+            ):
+                return False
+            self._exclusive_holders[book_id] = threading.get_ident()
+            return True
+
+    def release_exclusive(self, book_id):
+        with self._condition:
+            if self._exclusive_holders.get(book_id) != threading.get_ident():
+                raise RuntimeError("Exclusive book file lock was not held")
+            del self._exclusive_holders[book_id]
+            self._condition.notify_all()
+
+
+book_file_locks = BookFileLockManager()
 from .imagemagick import Image, MissingDelegateError, BlobError, use_IM, import_error as im_import_error
 if not use_IM:
     log.debug('Cannot import Image, generating covers from non jpg files will not work: %s', im_import_error)
@@ -748,6 +800,42 @@ def valid_password(check_password):
 # ################################# External interface #################################
 
 
+def restore_book_file_snapshots(snapshots, calibre_path):
+    failures = []
+    for snapshot in reversed(snapshots):
+        book_id = snapshot['book_id']
+        old_abs = os.path.join(calibre_path, snapshot['old_path'])
+        current_abs = os.path.join(calibre_path, snapshot['current_path'])
+        try:
+            if current_abs != old_abs:
+                if os.path.exists(current_abs):
+                    os.makedirs(os.path.dirname(old_abs), exist_ok=True)
+                    shutil.move(current_abs, old_abs)
+                elif not os.path.exists(old_abs):
+                    raise FileNotFoundError("Neither current nor original book directory is available")
+
+            for book_format, current_name in snapshot['current_files'].items():
+                old_name = snapshot['old_files'].get(book_format)
+                if not old_name or old_name == current_name:
+                    continue
+                current_file = os.path.join(old_abs, current_name + '.' + book_format.lower())
+                old_file = os.path.join(old_abs, old_name + '.' + book_format.lower())
+                if os.path.exists(current_file):
+                    shutil.move(current_file, old_file)
+            new_author_dir = os.path.dirname(current_abs)
+            old_author_dir = os.path.dirname(old_abs)
+            if (new_author_dir != old_author_dir and os.path.isdir(new_author_dir)
+                    and not os.listdir(new_author_dir)):
+                os.rmdir(new_author_dir)
+        except (OSError, shutil.Error) as ex:
+            log.error_or_exception(ex)
+            failures.append({
+                'book_id': book_id,
+                'msg': _("Rollback of book files failed: %(error)s", error=str(ex))
+            })
+    return failures
+
+
 def update_dir_structure(book_id,
                          calibre_path,
                          first_author=None,     # change author of book to this author
@@ -977,73 +1065,91 @@ def save_cover(img, book_path):
 def do_download_file(book, book_format, client, data, headers):
     book_name = data.name
     download_name = filename = None
-    if config.config_use_google_drive:
-        # startTime = time.time()
-        df = gd.getFileFromEbooksFolder(book.path, data.name + "." + book_format)
-        # log.debug('%s', time.time() - startTime)
-        if df:
-            if config.config_embed_metadata and (
-                 (book_format == "kepub" and config.config_kepubifypath) or
-                 (book_format != "kepub" and config.config_binariesdir)):
-                output_path = os.path.join(config.config_calibre_dir, book.path)
-                if not os.path.exists(output_path):
-                    os.makedirs(output_path)
-                output = os.path.join(config.config_calibre_dir, book.path, book_name + "." + book_format)
-                gd.downloadFile(book.path, book_name + "." + book_format, output)
-                if book_format == "kepub" and config.config_kepubifypath:
-                    filename, download_name = do_kepubify_metadata_replace(book, output)
-                elif book_format != "kepub" and config.config_binariesdir:
-                    filename, download_name = do_calibre_export(book.id, book_format)
-                    if filename is None:
-                        log.warning('Metadata export failed for book id %s. Falling back to original file: %s',
-                                    book.id, download_name)
-                        filename = os.path.dirname(output)
-                        download_name = book_name
+    if not book_file_locks.acquire_shared(book.id, timeout=30):
+        abort(503)
+    lock_held = True
+
+    def release_download_lock(response):
+        book_file_locks.release_shared(book.id)
+        return response
+
+    try:
+        if config.config_use_google_drive:
+            # startTime = time.time()
+            df = gd.getFileFromEbooksFolder(book.path, data.name + "." + book_format)
+            # log.debug('%s', time.time() - startTime)
+            if df:
+                if config.config_embed_metadata and (
+                     (book_format == "kepub" and config.config_kepubifypath) or
+                     (book_format != "kepub" and config.config_binariesdir)):
+                    output_path = os.path.join(config.config_calibre_dir, book.path)
+                    if not os.path.exists(output_path):
+                        os.makedirs(output_path)
+                    output = os.path.join(config.config_calibre_dir, book.path, book_name + "." + book_format)
+                    gd.downloadFile(book.path, book_name + "." + book_format, output)
+                    if book_format == "kepub" and config.config_kepubifypath:
+                        filename, download_name = do_kepubify_metadata_replace(book, output)
+                    elif book_format != "kepub" and config.config_binariesdir:
+                        filename, download_name = do_calibre_export(book.id, book_format)
+                        if filename is None:
+                            log.warning('Metadata export failed for book id %s. Falling back to original file: %s',
+                                        book.id, download_name)
+                            filename = os.path.dirname(output)
+                            download_name = book_name
+                else:
+                    response = gd.do_gdrive_download(df, headers)
+                    after_this_request(release_download_lock)
+                    lock_held = False
+                    return response
             else:
-                return gd.do_gdrive_download(df, headers)
+                abort(404)
         else:
-            abort(404)
-    else:
-        filename = os.path.join(config.get_book_path(), book.path)
-        if not os.path.isfile(os.path.join(filename, book_name + "." + book_format)):
-            # ToDo: improve error handling
-            log.error('File not found: %s', os.path.join(filename, book_name + "." + book_format))
+            filename = os.path.join(config.get_book_path(), book.path)
+            if not os.path.isfile(os.path.join(filename, book_name + "." + book_format)):
+                # ToDo: improve error handling
+                log.error('File not found: %s', os.path.join(filename, book_name + "." + book_format))
 
-        if client == "kobo" and book_format == "kepub":
-            headers["Content-Disposition"] = headers["Content-Disposition"].replace(".kepub", ".kepub.epub")
+            if client == "kobo" and book_format == "kepub":
+                headers["Content-Disposition"] = headers["Content-Disposition"].replace(".kepub", ".kepub.epub")
 
-        if book_format == "kepub" and config.config_kepubifypath and config.config_embed_metadata:
-            filename, download_name = do_kepubify_metadata_replace(book, os.path.join(filename,
-                                                                                      book_name + "." + book_format))
-        elif book_format != "kepub" and config.config_binariesdir and config.config_embed_metadata:
-            filename, download_name = do_calibre_export(book.id, book_format)
-            if filename is None:
-                log.warning('Metadata export failed for book id %s. Falling back to original file: %s',
-                            book.id, download_name)
-                filename = os.path.join(config.get_book_path(), book.path)
+            if book_format == "kepub" and config.config_kepubifypath and config.config_embed_metadata:
+                source_file = os.path.join(filename, book_name + "." + book_format)
+                filename, download_name = do_kepubify_metadata_replace(book, source_file)
+            elif book_format != "kepub" and config.config_binariesdir and config.config_embed_metadata:
+                filename, download_name = do_calibre_export(book.id, book_format)
+                if filename is None:
+                    log.warning('Metadata export failed for book id %s. Falling back to original file: %s',
+                                book.id, download_name)
+                    filename = os.path.join(config.get_book_path(), book.path)
+                    download_name = book_name
+            else:
                 download_name = book_name
-        else:
-            download_name = book_name
 
-    # Clean up staged copies in the instance temp directory after the response is sent
-    # (kepubify / calibre-export branches) so the temp dir does not grow unbounded.
-    if filename == get_temp_dir():
-        _tmp_path = os.path.join(filename, download_name + "." + book_format)
-        @after_this_request
-        def _cleanup_staged_download(resp):
-            try:
-                os.remove(_tmp_path)
-            except OSError as ex:
-                log.warning('Failed to remove staged download %s: %s', _tmp_path, ex)
-            return resp
-    response = make_response(send_from_directory(filename, download_name + "." + book_format))
-    # ToDo Check headers parameter
-    for element in headers:
-        response.headers[element[0]] = element[1]
-    log.info('Downloading file: \'%s\' by %s - %s', format(os.path.join(filename, book_name + "." + book_format)),
-             current_user.name, request.headers.get('X-Forwarded-For', request.remote_addr))
-    return response
-
+        # Clean up staged copies in the instance temp directory after the response is sent
+        # (kepubify / calibre-export branches) so the temp dir does not grow unbounded.
+        if filename == get_temp_dir():
+            _tmp_path = os.path.join(filename, download_name + "." + book_format)
+            @after_this_request
+            def _cleanup_staged_download(resp):
+                try:
+                    os.remove(_tmp_path)
+                except OSError as ex:
+                    log.warning('Failed to remove staged download %s: %s', _tmp_path, ex)
+                return resp
+        response = make_response(send_from_directory(filename, download_name + "." + book_format))
+        # ToDo Check headers parameter
+        for element in headers:
+            response.headers[element[0]] = element[1]
+        log.info('Downloading file: \'%s\' by %s - %s', format(os.path.join(filename, book_name + "." + book_format)),
+                 current_user.name, request.headers.get('X-Forwarded-For', request.remote_addr))
+        after_this_request(release_download_lock)
+        lock_held = False
+        return response
+    except Exception:
+        if lock_held:
+            release_download_lock(None)
+            lock_held = False
+        raise
 
 def do_kepubify_metadata_replace(book, file_path):
     custom_columns = (calibre_db.session.query(db.CustomColumns)

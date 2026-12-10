@@ -26,7 +26,8 @@ import chardet  # dependency of requests
 from importlib.metadata import metadata
 from types import SimpleNamespace
 
-from flask import Blueprint, jsonify, request, redirect, send_from_directory, make_response, flash, abort, url_for
+from flask import (Blueprint, jsonify, request, redirect, send_from_directory, make_response,
+                   flash, abort, url_for, after_this_request)
 from flask import session as flask_session
 from flask_babel import gettext as _
 from flask_babel import get_locale
@@ -47,7 +48,7 @@ from .gdriveutils import getFileFromEbooksFolder, do_gdrive_download
 from .helper import check_valid_domain, check_email, check_username, \
     get_book_cover, get_series_cover_thumbnail, get_download_link, send_mail, generate_random_password, \
     send_registration_mail, send_password_reset_mail, create_password_reset_token, check_send_to_ereader, \
-    check_read_formats, tags_filters, valid_email, edit_book_read_status, valid_password
+    check_read_formats, tags_filters, valid_email, edit_book_read_status, valid_password, book_file_locks
 from .binary_helper import resolve_binary_path, SUPPORTED_UNRAR_BINARIES
 from .pagination import Pagination
 from .redirect import get_redirect_location
@@ -1218,45 +1219,69 @@ def serve_book(book_id, book_format, anyname):
     data = calibre_db.get_book_format(book_id, book_format.upper())
     if not data:
         return "File not in Database"
-    range_header = request.headers.get('Range', None)
-    if not range_header:
-        log.info('Serving book: \'%s\' to %s - %s', data.name, current_user.name,
-                 request.headers.get('X-Forwarded-For', request.remote_addr))
-    if config.config_use_google_drive:
-        try:
-            headers = Headers()
-            headers["Content-Type"] = mimetypes.types_map.get('.' + book_format, "application/octet-stream")
-            if not range_header:                
-                headers['Accept-Ranges'] = 'bytes'
-            df = getFileFromEbooksFolder(book.path, data.name + "." + book_format)
-            return do_gdrive_download(df, headers, (book_format.upper() == 'TXT'))
-        except AttributeError as ex:
-            log.error_or_exception(ex)
-            return "File Not Found"
-    else:
-        if book_format.upper() == 'TXT':
-            try:
-                rawdata = open(os.path.join(config.get_book_path(), book.path, data.name + "." + book_format),
-                               "rb").read()
-                result = chardet.detect(rawdata)
-                try:
-                    text_data = rawdata.decode(result['encoding']).encode('utf-8')
-                except UnicodeDecodeError as e:
-                    log.error("Encoding error in text file {}: {}".format(book.id, e))
-                    if "surrogate" in e.reason:
-                        text_data = rawdata.decode(result['encoding'], 'surrogatepass').encode('utf-8', 'surrogatepass')
-                    else:
-                        text_data = rawdata.decode(result['encoding'], 'ignore').encode('utf-8', 'ignore')
-                return make_response(text_data)
-            except FileNotFoundError:
-                log.error("File Not Found")
-                return "File Not Found"
-        # enable byte range read of PDF
-        response = make_response(
-            send_from_directory(os.path.join(config.get_book_path(), book.path), data.name + "." + book_format))
-        if not range_header:
-            response.headers['Accept-Ranges'] = 'bytes'
+    if not book_file_locks.acquire_shared(book_id, timeout=30):
+        abort(503)
+    lock_held = True
+
+    def release_view_lock(response):
+        book_file_locks.release_shared(book_id)
         return response
+
+    try:
+        range_header = request.headers.get('Range', None)
+        if not range_header:
+            log.info('Serving book: \'%s\' to %s - %s', data.name, current_user.name,
+                     request.headers.get('X-Forwarded-For', request.remote_addr))
+        if config.config_use_google_drive:
+            try:
+                headers = Headers()
+                headers["Content-Type"] = mimetypes.types_map.get('.' + book_format, "application/octet-stream")
+                if not range_header:
+                    headers['Accept-Ranges'] = 'bytes'
+                df = getFileFromEbooksFolder(book.path, data.name + "." + book_format)
+                response = do_gdrive_download(df, headers, (book_format.upper() == 'TXT'))
+                after_this_request(release_view_lock)
+                lock_held = False
+                return response
+            except AttributeError as ex:
+                log.error_or_exception(ex)
+                response = make_response("File Not Found", 404)
+            after_this_request(release_view_lock)
+            lock_held = False
+            return response
+        else:
+            if book_format.upper() == 'TXT':
+                try:
+                    rawdata = open(os.path.join(config.get_book_path(), book.path, data.name + "." + book_format),
+                                   "rb").read()
+                    result = chardet.detect(rawdata)
+                    try:
+                        text_data = rawdata.decode(result['encoding']).encode('utf-8')
+                    except UnicodeDecodeError as e:
+                        log.error("Encoding error in text file {}: {}".format(book.id, e))
+                        if "surrogate" in e.reason:
+                            text_data = (rawdata.decode(result['encoding'], 'surrogatepass')
+                                         .encode('utf-8', 'surrogatepass'))
+                        else:
+                            text_data = rawdata.decode(result['encoding'], 'ignore').encode('utf-8', 'ignore')
+                    response = make_response(text_data)
+                except FileNotFoundError:
+                    log.error("File Not Found")
+                    response = make_response("File Not Found", 404)
+            else:
+                # enable byte range read of PDF
+                response = make_response(
+                    send_from_directory(os.path.join(config.get_book_path(), book.path),
+                                        data.name + "." + book_format))
+            if not range_header:
+                response.headers['Accept-Ranges'] = 'bytes'
+            after_this_request(release_view_lock)
+            lock_held = False
+            return response
+    except Exception:
+        if lock_held:
+            release_view_lock(None)
+        raise
 
 
 @web.route("/download/<int:book_id>/<book_format>", defaults={'anyname': 'None'})

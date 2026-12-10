@@ -243,83 +243,166 @@ def edit_list_book(param):
 @login_required_if_no_ano
 @edit_required
 def edit_selected_books():
-    d = request.get_json()
-    selections = d.get('selections')
-    title = d.get('title')
-    title_sort = d.get('title_sort')
-    author_sort = d.get('author_sort')
-    authors = d.get('authors')
-    categories = d.get('categories')
-    series = d.get('series')
-    languages = d.get('languages')
-    publishers = d.get('publishers')
-    comments = d.get('comments')
-    remove_fields = d.get('remove_fields', [])
+    payload = request.get_json(silent=True) or {}
+    selections = payload.get('selections')
+    remove_fields = payload.get('remove_fields', [])
     removable_fields = ('categories', 'series', 'languages', 'publishers')
-    if (not isinstance(remove_fields, list)
-            or any(field not in removable_fields for field in remove_fields)
-            or any(d.get(field) for field in remove_fields)):
+    editable_fields = (
+        'title', 'title_sort', 'author_sort', 'authors', 'categories', 'series',
+        'languages', 'publishers', 'comments'
+    )
+
+    if (not isinstance(selections, list) or not selections
+            or not all(isinstance(book_id, int) for book_id in selections)):
+        return _("Invalid request"), 400
+    if not isinstance(remove_fields, list) or any(field not in removable_fields for field in remove_fields):
         return _("Invalid request"), 400
 
-    if not (
-      title or title_sort or authors or categories or series or languages or publishers or comments or remove_fields) or not selections:
+    changes = {}
+    for field in editable_fields:
+        value = payload.get(field)
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            return _("Invalid request"), 400
+        if field in remove_fields and value != '':
+            return _("Invalid request"), 400
+        if value != '' or field in remove_fields:
+            changes[field] = value
+
+    if not changes:
         return _("Parameter not found"), 400
-    vals = {
-        "pk": selections,
-        "value": None,
-        "checkA": d.get('checkA'),
-        "checkT": d.get('checkT'),
-    }
-    res = list()
-    if title:
-        vals['value'] = title
-        out = edit_book_param('title', vals, True)
-        if out[0].get('success') != True:
-            res.extend(out)
-    if title_sort:
-        vals['value'] = title_sort
-        out = edit_book_param('sort', vals, True)
-        if out[0].get('success') != True:
-            res.extend(out)
-    if author_sort:
-        vals['value'] = author_sort
-        out = edit_book_param('author_sort', vals, True)
-        if out[0].get('success') != True:
-            res.extend(out)
-    if authors:
-        vals['value'] = authors
-        out = edit_book_param('authors', vals, True)
-        if out[0].get('success') != True:
-            res.extend(out)
-    if categories or 'categories' in remove_fields:
-        vals['value'] = categories or ''
-        out = edit_book_param('tags', vals, True)
-        if out[0].get('success') != True:
-            res.extend(out)
-    if series or 'series' in remove_fields:
-        vals['value'] = series or ''
-        out = edit_book_param('series', vals, True)
-        if out[0].get('success') != True:
-            res.extend(out)
-    if languages or 'languages' in remove_fields:
-        vals['value'] = languages or ''
-        out = edit_book_param('languages', vals, True)
-        if out[0].get('success') != True:
-            res.extend(out)
-    if publishers or 'publishers' in remove_fields:
-        vals['value'] = publishers or ''
-        out = edit_book_param('publishers', vals, True)
-        if out[0].get('success') != True:
-            res.extend(out)
-    if comments:
-        vals['value'] = comments
-        out = edit_book_param('comments', vals, True)
-        if out[0].get('success') != True:
-            res.extend(out)
-    if len(res) == 0:
-        return jsonify([{'success': True, "msg": _("Changes successfully applied")}])
+
+    book_ids = list(dict.fromkeys(selections))
+    unavailable_message = _("Oops! Selected book is unavailable. File does not exist or is not accessible")
+    books = (calibre_db.session.query(db.Books)
+             .filter(db.Books.id.in_(book_ids))
+             .filter(calibre_db.common_filters(allow_show_archived=True)).all())
+    books_by_id = {book.id: book for book in books}
+    missing_ids = [book_id for book_id in book_ids if book_id not in books_by_id]
+    if missing_ids:
+        calibre_db.session.rollback()
+        return jsonify({
+            'success': False,
+            'msg': unavailable_message,
+            'failures': [{'book_id': book_id, 'msg': unavailable_message} for book_id in missing_ids]
+        }), 409
+
+    if 'languages' in changes:
+        invalid_languages = []
+        language_codes = isoLanguages.get_language_code_from_name(
+            get_locale(),
+            [part for part in changes['languages'].split(',') if part.strip()],
+            invalid_languages
+        )
+        if invalid_languages:
+            invalid_message = _('Invalid languages in request: %(languages)s', languages=','.join(invalid_languages))
+            return jsonify({
+                'success': False,
+                'msg': invalid_message,
+                'failures': [{'book_id': book_id, 'msg': invalid_message} for book_id in book_ids]
+            }), 400
     else:
-        return jsonify(res)
+        language_codes = []
+
+    needs_file_lock = 'title' in changes or 'authors' in changes
+    locked_book_ids = []
+    file_snapshots = []
+    if needs_file_lock:
+        for book_id in dict.fromkeys(book_ids):
+            if helper.book_file_locks.acquire_exclusive(book_id, timeout=0):
+                locked_book_ids.append(book_id)
+            else:
+                for locked_id in reversed(locked_book_ids):
+                    helper.book_file_locks.release_exclusive(locked_id)
+                message = _("Book metadata cannot be changed while a download is in progress")
+                return jsonify({
+                    'success': False,
+                    'msg': message,
+                    'failures': [{'book_id': book_id, 'msg': message}]
+                }), 409
+
+    try:
+        calibre_db.create_functions(config)
+        now = datetime.now(timezone.utc)
+        file_changes = []
+        for book_id in book_ids:
+            book = books_by_id[book_id]
+            changed = False
+            title_sort_value = book.sort
+            if 'title' in changes:
+                changed |= handle_title_on_edit(book, changes['title'])
+                if payload.get('checkT') is not False:
+                    title_sort_value = db.title_sort(book.title, config)
+            if 'title_sort' in changes:
+                title_sort_value = changes['title_sort']
+            if book.sort != title_sort_value:
+                book.sort = title_sort_value
+                changed = True
+            if 'authors' in changes:
+                __, author_changed = handle_author_on_edit(
+                    book,
+                    changes['authors'],
+                    payload.get('checkA') is True
+                )
+                changed |= author_changed
+            if 'author_sort' in changes and book.author_sort != changes['author_sort']:
+                book.author_sort = changes['author_sort']
+                changed = True
+            if 'categories' in changes:
+                changed |= edit_book_tags(changes['categories'], book)
+            if 'series' in changes:
+                changed |= edit_book_series(changes['series'], book)
+            if 'languages' in changes:
+                changed |= edit_book_languages(','.join(language_codes), book)
+            if 'publishers' in changes:
+                changed |= edit_book_publisher(changes['publishers'], book)
+            if 'comments' in changes:
+                changed |= edit_book_comments(Markup(changes['comments']).unescape(), book)
+
+            if changed:
+                book.last_modified = now
+                calibre_db.set_metadata_dirty(book.id)
+            if ('title' in changes or 'authors' in changes) and changed:
+                first_author = book.authors[0].name if book.authors else None
+                file_snapshots.append({
+                    'book_id': book.id,
+                    'old_path': book.path,
+                    'current_path': book.path,
+                    'old_files': {entry.format: entry.name for entry in book.data},
+                    'current_files': {entry.format: entry.name for entry in book.data}
+                })
+                file_changes.append((book.id, first_author))
+
+        # Filesystem operations are completed before the database commit. If one of them fails,
+        # the SQLAlchemy session rollback restores all metadata changes in one transaction.
+        for snapshot, (book_id, first_author) in zip(file_snapshots, file_changes):
+            rename_error = helper.update_dir_structure(book_id, config.get_book_path(), first_author)
+            if rename_error:
+                raise RuntimeError(str(rename_error))
+            current_book = books_by_id[book_id]
+            snapshot['current_path'] = current_book.path
+            snapshot['current_files'] = {entry.format: entry.name for entry in current_book.data}
+
+        calibre_db.session.commit()
+        return jsonify({'success': True, 'msg': _("Changes successfully applied")})
+    except Exception as e:  # noqa: BLE001 - batch must report every unexpected validation/IO failure
+        calibre_db.session.rollback()
+        rollback_failures = []
+        if file_snapshots and not config.config_use_google_drive:
+            rollback_failures = helper.restore_book_file_snapshots(file_snapshots, config.get_book_path())
+        message = getattr(e, 'orig', e)
+        log.error_or_exception("Batch metadata update failed: {}".format(message))
+        failures = [{'book_id': book_id, 'msg': str(message)} for book_id in book_ids]
+        failures.extend(rollback_failures)
+        return jsonify({
+            'success': False,
+            'msg': str(message),
+            'failures': failures
+        }), 409
+    finally:
+        for book_id in dict.fromkeys(reversed(locked_book_ids)):
+            helper.book_file_locks.release_exclusive(book_id)
 
 # Separated from /editbooks so that /editselectedbooks can also use this
 #

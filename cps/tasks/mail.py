@@ -32,12 +32,12 @@ from io import StringIO
 from email.message import EmailMessage
 from email.utils import formatdate, parseaddr, make_msgid
 from email.generator import Generator
-from flask_babel import lazy_gettext as N_
+from flask_babel import lazy_gettext as N_, gettext as _
 
 from cps.services.worker import CalibreTask
 from cps.services import gmail
 from cps.embed_helper import do_calibre_export
-from cps import logger, config
+from cps import logger, config, helper
 from cps import gdriveutils
 from cps.string_helper import strip_whitespaces
 
@@ -164,6 +164,12 @@ class TaskEmail(CalibreTask):
         return message
 
     def run(self, worker_thread):
+        lock_held = False
+        if self.book_id and helper.book_file_locks.acquire_shared(self.book_id, timeout=30):
+            lock_held = True
+        elif self.book_id:
+            self._handleError(_("Book attachment cannot be read while metadata files are being renamed"))
+            return
         try:
             # create MIME message
             msg = self.prepare_message()
@@ -197,6 +203,9 @@ class TaskEmail(CalibreTask):
         except Exception as ex:
             log.error_or_exception(ex, stacklevel=2)
             self._handleError('Error sending e-mail: {}'.format(ex))
+        finally:
+            if lock_held:
+                helper.book_file_locks.release_shared(self.book_id)
 
     def _create_ssl_context(self, cafile=None):
         if cafile:
