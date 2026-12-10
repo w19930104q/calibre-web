@@ -124,6 +124,27 @@
     <div class="row">
     <button type="button" class="btn btn-outline-secondary disabled mass_selection w-auto" id="user_delete_selection" aria-disabled="true">{{_('Clear selections')}}</button>
     </div>
+    <form class="row row-cols-1 row-cols-sm-auto g-2 align-items-center mb-3" method="get"
+          action="{{ url_for('admin.export_user_activity') }}" id="user-activity-export-form">
+      <div class="col-12">
+        <span class="fw-semibold me-2">{{_('User activity export')}}</span>
+      </div>
+      <div class="col">
+        <label class="visually-hidden" for="activity_export_start">{{_('Start date')}}</label>
+        <input type="date" class="form-control form-control-sm" id="activity_export_start" name="start"
+               aria-label="{{_('Start date')}}">
+      </div>
+      <div class="col">
+        <label class="visually-hidden" for="activity_export_end">{{_('End date')}}</label>
+        <input type="date" class="form-control form-control-sm" id="activity_export_end" name="end"
+               aria-label="{{_('End date')}}">
+      </div>
+      <div class="col">
+        <button type="submit" class="btn btn-outline-secondary btn-sm">
+          <i class="bi bi-download" aria-hidden="true"></i> {{_('Export CSV')}}
+        </button>
+      </div>
+    </form>
   </div>
   <div class="table-responsive">
     <table id="user-table" class="table table-striped"

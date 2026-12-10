@@ -383,8 +383,8 @@ class BookShelf(Base):
     id = Column(Integer, primary_key=True)
     book_id = Column(Integer)
     order = Column(Integer)
-    shelf = Column(Integer, ForeignKey('shelf.id'))
-    date_added = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    shelf = Column(Integer, ForeignKey('shelf.id'), index=True)
+    date_added = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
 
     def __repr__(self):
         return '<Book %r>' % self.id
@@ -409,7 +409,7 @@ class ReadBook(Base):
 
     id = Column(Integer, primary_key=True)
     book_id = Column(Integer, unique=False)
-    user_id = Column(Integer, ForeignKey('user.id'), unique=False)
+    user_id = Column(Integer, ForeignKey('user.id'), unique=False, index=True)
     read_status = Column(Integer, unique=False, default=STATUS_UNREAD, nullable=False)
     kobo_reading_state = relationship("KoboReadingState", uselist=False,
                                       primaryjoin="and_(ReadBook.user_id == foreign(KoboReadingState.user_id), "
@@ -417,7 +417,8 @@ class ReadBook(Base):
                                       cascade="all",
                                       backref=backref("book_read_link",
                                                       uselist=False))
-    last_modified = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    last_modified = Column(DateTime, default=lambda: datetime.now(timezone.utc),
+                           onupdate=lambda: datetime.now(timezone.utc), index=True)
     last_time_started_reading = Column(DateTime, nullable=True)
     times_started_reading = Column(Integer, default=0, nullable=False)
 
@@ -498,7 +499,11 @@ def receive_before_flush(session, flush_context, instances):
     # Maintain the last_modified_bit for the Shelf table.
     for change in itertools.chain(session.new, session.deleted):
         if isinstance(change, BookShelf):
-            change.ub_shelf.last_modified = datetime.now(timezone.utc)
+            shelf = change.ub_shelf
+            if shelf is None and change.shelf is not None:
+                shelf = session.get(Shelf, change.shelf)
+            if shelf is not None:
+                shelf.last_modified = datetime.now(timezone.utc)
 
 
 # Baseclass representing Downloads from calibre-web in app.db
@@ -507,7 +512,8 @@ class Downloads(Base):
 
     id = Column(Integer, primary_key=True)
     book_id = Column(Integer)
-    user_id = Column(Integer, ForeignKey('user.id'))
+    user_id = Column(Integer, ForeignKey('user.id'), index=True)
+    download_time = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
 
     def __repr__(self):
         return '<Download %r' % self.book_id
@@ -615,6 +621,27 @@ def migrate_remote_auth_token_table(engine, _session):
             trans.commit()
 
 
+def migrate_downloads_table(engine, _session):
+    try:
+        _session.query(exists().where(Downloads.download_time.isnot(None))).scalar()
+        _session.commit()
+    except exc.OperationalError:  # Database is not compatible, some columns are missing
+        with engine.connect() as conn:
+            trans = conn.begin()
+            conn.execute(text("ALTER TABLE downloads ADD column 'download_time' DateTime"))
+            trans.commit()
+
+
+def migrate_activity_export_indexes(engine):
+    """Create indexes used by the per-user activity export on older databases."""
+    for table in (Downloads.__table__, BookShelf.__table__, ReadBook.__table__):
+        for index in table.indexes:
+            try:
+                index.create(bind=engine, checkfirst=True)
+            except exc.OperationalError as e:
+                log.debug("Activity export index creation skipped for %s: %s", table.name, e)
+
+
 # Migrate database to current version, has to be updated after every database change. Currently, migration from
 # maybe 4/5 versions back to current should work.
 # Migration is done by checking if relevant columns are existing, and then adding rows with SQL commands
@@ -624,6 +651,8 @@ def migrate_Database(_session):
     migrate_registration_table(engine, _session)
     migrate_user_session_table(engine, _session)
     migrate_remote_auth_token_table(engine, _session)
+    migrate_downloads_table(engine, _session)
+    migrate_activity_export_indexes(engine)
 
 
 def clean_database(_session):
@@ -640,15 +669,16 @@ def clean_database(_session):
 
 # Save downloaded books per user in calibre-web's own database
 def update_download(book_id, user_id):
-    check = session.query(Downloads).filter(Downloads.user_id == user_id).filter(Downloads.book_id == book_id).first()
-
-    if not check:
-        new_download = Downloads(user_id=user_id, book_id=book_id)
-        session.add(new_download)
-        try:
-            session.commit()
-        except exc.OperationalError:
-            session.rollback()
+    # Every download is an event. Keeping one row per download makes the CSV
+    # download_count equal the number of actual download actions, including
+    # repeated downloads of the same book.
+    new_download = Downloads(user_id=user_id, book_id=book_id,
+                             download_time=datetime.now(timezone.utc).replace(tzinfo=None))
+    session.add(new_download)
+    try:
+        session.commit()
+    except exc.OperationalError:
+        session.rollback()
 
 
 # Delete non-existing downloaded books in calibre-web's own database

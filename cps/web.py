@@ -511,16 +511,27 @@ def render_downloaded_books(page, order, user_id):
         user_id = current_user.id
     user = ub.session.query(ub.User).filter(ub.User.id == user_id).first()
     if current_user.check_visibility(constants.SIDEBAR_DOWNLOAD) and user:
+        # Downloads is an append-only event log for activity statistics. The
+        # downloaded-books page lists each book once, so join a distinct
+        # user/book projection instead of the raw event rows.
+        downloaded_books = (
+            ub.session.query(ub.Downloads.user_id.label("user_id"),
+                             ub.Downloads.book_id.label("book_id"))
+            .filter(ub.Downloads.user_id == user_id)
+            .distinct()
+            .subquery()
+        )
         entries, random, pagination = calibre_db.fill_indexpage(page,
                                                             0,
                                                             db.Books,
-                                                            ub.Downloads.user_id == user_id,
+                                                            downloaded_books.c.user_id == user_id,
                                                             order[0],
                                                             True, config.config_read_column,
                                                             db.books_series_link,
                                                             db.Books.id == db.books_series_link.c.book,
                                                             db.Series,
-                                                            ub.Downloads, db.Books.id == ub.Downloads.book_id)
+                                                            downloaded_books,
+                                                            db.Books.id == downloaded_books.c.book_id)
         for book in entries:
             if not (calibre_db.session.query(db.Books).filter(calibre_db.common_filters())
                     .filter(db.Books.id == book.Books.id).first()):

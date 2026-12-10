@@ -34,7 +34,7 @@ from functools import wraps
 from urllib.parse import urlparse
 
 from flask import Blueprint, flash, redirect, url_for, abort, request, make_response, \
-    send_from_directory, g, jsonify
+    send_from_directory, g, jsonify, Response, stream_with_context
 from markupsafe import Markup
 from .cw_login import current_user
 from flask_babel import gettext as _
@@ -46,7 +46,7 @@ from sqlalchemy.sql.expression import func, or_, text
 
 from . import constants, logger, helper, services, cli_param, themes
 from . import db, calibre_db, ub, web_server, config, updater_thread, gdriveutils, \
-    kobo_sync_status, schedule
+    kobo_sync_status, schedule, user_activity_export
 from .helper import check_valid_domain, send_test_mail, create_password_reset_token, send_password_reset_mail, \
     generate_password_hash, check_email, valid_email, check_username
 from .embed_helper import get_calibre_binarypath
@@ -337,6 +337,45 @@ def edit_user_table():
                                  sidebar_settings=constants.sidebar_settings,
                                  title=_("Edit Users"),
                                  page="usertable")
+
+
+@admi.route("/admin/user_activity/export")
+@user_login_required
+@admin_required
+def export_user_activity():
+    # Optional filters: ?user_id=1&user_id=2 (repeatable or comma-separated),
+    # start=YYYY-MM-DD and end=YYYY-MM-DD. Common parameter aliases are accepted
+    # so scripted exports can use either naming convention.
+    user_id_values = []
+    for param_name in ("user_id", "user_ids", "user"):
+        user_id_values.extend(request.args.getlist(param_name))
+    try:
+        user_ids = user_activity_export.parse_user_ids(user_id_values)
+        start_value = ""
+        end_value = ""
+        for param_name in ("start", "start_date", "date_from", "from"):
+            if request.args.get(param_name):
+                start_value = request.args.get(param_name)
+                break
+        for param_name in ("end", "end_date", "date_to", "to"):
+            if request.args.get(param_name):
+                end_value = request.args.get(param_name)
+                break
+        start = user_activity_export.parse_export_date(start_value)
+        end = user_activity_export.parse_export_date(end_value, is_end=True)
+        if start is not None and end is not None and start > end:
+            raise ValueError("Start date must be on or before end date")
+    except ValueError as err:
+        abort(400, str(err))
+    filename = "user_activity_{}.csv".format(
+        user_activity_export.current_utc().strftime("%Y%m%d_%H%M%S"))
+    csv_stream = user_activity_export.generate_user_activity_csv(ub.session,
+                                                                 user_ids=user_ids or None,
+                                                                 start=start,
+                                                                 end=end)
+    return Response(stream_with_context(csv_stream),
+                    mimetype="text/csv",
+                    headers={"Content-Disposition": "attachment; filename={}".format(filename)})
 
 
 @admi.route("/ajax/listusers")

@@ -4815,3 +4815,23 @@ msgstr ""
 msgid "If this is a scheduled task, it will be re-ran during the next scheduled time."
 msgstr ""
 
+
+#: cps/themes/standard/templates/user_table.html
+#: cps/themes/caliblur/templates/user_table.html
+msgid "User activity export"
+msgstr ""
+
+#: cps/themes/standard/templates/user_table.html
+#: cps/themes/caliblur/templates/user_table.html
+msgid "Start date"
+msgstr ""
+
+#: cps/themes/standard/templates/user_table.html
+#: cps/themes/caliblur/templates/user_table.html
+msgid "End date"
+msgstr ""
+
+#: cps/themes/standard/templates/user_table.html
+#: cps/themes/caliblur/templates/user_table.html
+msgid "Export CSV"
+msgstr ""
