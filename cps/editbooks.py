@@ -37,7 +37,7 @@ from sqlalchemy.exc import OperationalError, IntegrityError, InterfaceError
 from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.sql.expression import func
 
-from . import constants, logger, isoLanguages, gdriveutils, uploader, helper, kobo_sync_status
+from . import constants, logger, isoLanguages, gdriveutils, uploader, helper, kobo_sync_status, notifications
 from .clean_html import clean_string
 from . import config, ub, db, calibre_db
 from .services.worker import WorkerThread
@@ -156,6 +156,20 @@ def upload():
                 upload_text = N_("File %(file)s uploaded", file=link)
                 WorkerThread.add(current_user.name, TaskUpload(upload_text, escape(title)))
                 helper.add_book_to_thumbnail_cache(book_id)
+                notifications.emit_event(
+                    notifications.EVENT_BOOK_IMPORTED,
+                    event_key="book.imported:{}".format(book_id),
+                    entity_type="book",
+                    entity_id=book_id,
+                    actor=getattr(current_user, "name", None),
+                    payload={
+                        "book_id": book_id,
+                        "title": title,
+                        "authors": input_authors,
+                        "format": meta.extension.lstrip("."),
+                        "url": url_for("web.show_book", book_id=book_id),
+                    },
+                )
 
                 if len(request.files.getlist("btn-upload")) < 2:
                     if current_user.role_edit() or current_user.role_admin():
@@ -1131,6 +1145,8 @@ def check_delete_book(book_id, book_format, json_response, location=""):
 def delete_book_from_UI(book_id, book_format, location=""):
     book = calibre_db.get_filtered_book(book_id, allow_show_archived=True)
     if book:
+        book_title = book.title
+        book_authors = [author.name for author in book.authors] if book.authors else []
         try:
             result, error = helper.delete_book(book, config.get_book_path(), book_format=book_format.upper())
             if not result:
@@ -1146,6 +1162,30 @@ def delete_book_from_UI(book_id, book_format, location=""):
                 if book_format.upper() in ['KEPUB', 'EPUB', 'EPUB3']:
                     kobo_sync_status.remove_synced_book(book.id, True)
             calibre_db.session.commit()
+            actor = getattr(current_user, "name", None)
+            if not book_format:
+                notifications.emit_event(
+                    notifications.EVENT_BOOK_DELETED,
+                    event_key="book.deleted:{}".format(book_id),
+                    entity_type="book",
+                    entity_id=book_id,
+                    actor=actor,
+                    payload={"book_id": book_id, "title": book_title, "authors": book_authors},
+                )
+            else:
+                notifications.emit_event(
+                    notifications.EVENT_BOOK_FORMAT_DELETED,
+                    event_key="book.format_deleted:{}:{}".format(book_id, book_format.upper()),
+                    entity_type="book",
+                    entity_id=book_id,
+                    actor=actor,
+                    payload={
+                        "book_id": book_id,
+                        "title": book_title,
+                        "authors": book_authors,
+                        "format": book_format.upper(),
+                    },
+                )
         except Exception as ex:
             log.error_or_exception(ex)
             calibre_db.session.rollback()
@@ -1160,6 +1200,8 @@ def delete_book_from_UI(book_id, book_format, location=""):
 def delete_book_from_table(book_id):
     book = calibre_db.get_filtered_book(book_id, allow_show_archived=True)
     if book:
+        book_title = book.title
+        book_authors = [author.name for author in book.authors] if book.authors else []
         try:
             result, error = helper.delete_book(book, config.get_book_path(), book_format="")
             if not result:
@@ -1169,6 +1211,14 @@ def delete_book_from_table(book_id):
                         "message": error}
             delete_whole_book(book_id, book)
             calibre_db.session.commit()
+            notifications.emit_event(
+                notifications.EVENT_BOOK_DELETED,
+                event_key="book.deleted:{}".format(book_id),
+                entity_type="book",
+                entity_id=book_id,
+                actor=getattr(current_user, "name", None),
+                payload={"book_id": book_id, "title": book_title, "authors": book_authors},
+            )
             if error:
                 return {"location": url_for("edit-book.show_edit_book", book_id=book_id),
                            "type": "warning",

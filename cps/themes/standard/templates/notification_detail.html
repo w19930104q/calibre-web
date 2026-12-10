@@ -1,0 +1,123 @@
+{% extends theme("layout.html") %}
+
+{% block body %}
+<div class="container-fluid admin-notification-detail px-0 px-lg-2">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
+    <div>
+      <h1 class="h3 mb-1">{{ title }}</h1>
+      <p class="text-body-secondary mb-0">
+        {{ event_catalog.get(event.event_type, {}).get('label', event.event_type) }}
+        <span class="font-monospace small">#{{ event.id }}</span>
+      </p>
+    </div>
+    <div class="d-flex gap-2">
+      <a class="btn btn-outline-secondary" href="{{ url_for('notification_admin.settings_page') }}">{{ _('Back to notifications') }}</a>
+      {% if event.status in ['failed', 'partial'] %}
+      <form method="post" action="{{ url_for('notification_admin.retry_event', event_id=event.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="btn btn-primary">{{ _('Retry all failed deliveries') }}</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="row g-4">
+    <div class="col-12 col-lg-5">
+      <div class="card mb-3">
+        <div class="card-header fw-semibold">{{ _('Event') }}</div>
+        <div class="card-body">
+          <dl class="row mb-0">
+            <dt class="col-sm-4">{{ _('Event key') }}</dt>
+            <dd class="col-sm-8 font-monospace small">{{ event.event_key }}</dd>
+            <dt class="col-sm-4">{{ _('Type') }}</dt>
+            <dd class="col-sm-8">{{ event.event_type }}</dd>
+            <dt class="col-sm-4">{{ _('Title') }}</dt>
+            <dd class="col-sm-8">{{ event.title }}</dd>
+            <dt class="col-sm-4">{{ _('Entity') }}</dt>
+            <dd class="col-sm-8">{{ event.entity_type }} {{ event.entity_id }}</dd>
+            <dt class="col-sm-4">{{ _('Actor') }}</dt>
+            <dd class="col-sm-8">{{ event.actor or 'System' }}</dd>
+            <dt class="col-sm-4">{{ _('Created') }}</dt>
+            <dd class="col-sm-8">{{ event.created_at.strftime('%Y-%m-%d %H:%M:%S') if event.created_at else '' }}</dd>
+            <dt class="col-sm-4">{{ _('Status') }}</dt>
+            <dd class="col-sm-8">{{ event.status }}</dd>
+          </dl>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header fw-semibold">{{ _('Message') }}</div>
+        <div class="card-body">
+          <pre class="mb-0 notification-message">{{ event.message or '' }}</pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-12 col-lg-7">
+      {% for delivery in deliveries %}
+      <div class="card mb-3">
+        <div class="card-header fw-semibold d-flex flex-wrap justify-content-between align-items-center gap-2">
+          <span>{{ delivery.channel|upper }} · <span class="font-monospace">{{ delivery.target }}</span></span>
+          <span class="d-flex align-items-center gap-2">
+            <span class="badge
+              {% if delivery.status == 'success' %}bg-success
+              {% elif delivery.status == 'dead' %}bg-danger
+              {% elif delivery.status == 'retrying' %}bg-warning text-dark
+              {% elif delivery.status == 'sending' %}bg-info text-dark
+              {% else %}bg-secondary{% endif %}">{{ delivery.status }}</span>
+            {% if delivery.status != 'success' %}
+            <form method="post" action="{{ url_for('notification_admin.retry_delivery', delivery_id=delivery.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-sm btn-outline-primary py-0">{{ _('Retry') }}</button>
+            </form>
+            {% endif %}
+          </span>
+        </div>
+        <div class="card-body">
+          <dl class="row mb-2 small">
+            <dt class="col-sm-3">{{ _('Attempts') }}</dt>
+            <dd class="col-sm-9">{{ delivery.attempts }} / {{ delivery.max_attempts }}</dd>
+            <dt class="col-sm-3">{{ _('Response code') }}</dt>
+            <dd class="col-sm-9">{{ delivery.response_code or '—' }}</dd>
+            <dt class="col-sm-3">{{ _('Next retry') }}</dt>
+            <dd class="col-sm-9">{{ delivery.next_retry_at.strftime('%Y-%m-%d %H:%M:%S') if delivery.next_retry_at else '—' }}</dd>
+            <dt class="col-sm-3">{{ _('Delivered at') }}</dt>
+            <dd class="col-sm-9">{{ delivery.delivered_at.strftime('%Y-%m-%d %H:%M:%S') if delivery.delivered_at else '—' }}</dd>
+          </dl>
+          {% if delivery.last_error %}
+          <div class="alert alert-danger mb-3 py-2">{{ delivery.last_error }}</div>
+          {% endif %}
+
+          <h2 class="h6">{{ _('Attempt history') }}</h2>
+          <div class="table-responsive">
+            <table class="table table-sm table-bordered align-middle mb-0">
+              <thead>
+                <tr><th>#</th><th>{{ _('Time') }}</th><th>{{ _('Result') }}</th><th>{{ _('Code') }}</th><th>{{ _('Error / response') }}</th></tr>
+              </thead>
+              <tbody>
+                {% for attempt in delivery.attempt_records %}
+                <tr>
+                  <td>{{ attempt.attempt_number }}</td>
+                  <td class="text-nowrap">{{ attempt.finished_at.strftime('%H:%M:%S') if attempt.finished_at else attempt.started_at.strftime('%H:%M:%S') if attempt.started_at else '' }}</td>
+                  <td>
+                    {% if attempt.success %}<span class="text-success"><i class="bi bi-check-circle"></i> {{ _('Success') }}</span>
+                    {% else %}<span class="text-danger"><i class="bi bi-x-circle"></i> {{ _('Failure') }}</span>{% endif %}
+                  </td>
+                  <td>{{ attempt.response_code or '—' }}</td>
+                  <td class="small">{{ attempt.error or '' }}</td>
+                </tr>
+                {% else %}
+                <tr><td colspan="5" class="text-center text-body-secondary">{{ _('No attempts recorded') }}</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      {% else %}
+      <div class="alert alert-info">{{ _('This event has no delivery channels.') }}</div>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+{% endblock %}

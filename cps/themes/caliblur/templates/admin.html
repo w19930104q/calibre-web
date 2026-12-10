@@ -92,6 +92,14 @@
 
   <div class="row">
     <div class="col">
+      <h2>{{_('Event Notifications')}}</h2>
+      <p class="text-body-secondary">{{_('Configure email or webhook alerts for book imports, registrations, account creation and deletions, with retry history and duplicate protection.')}}</p>
+      <a class="btn btn-outline-secondary" id="admin_notifications" href="{{url_for('notification_admin.settings_page')}}">{{_('Configure Event Notifications')}}</a>
+    </div>
+  </div>
+
+  <div class="row">
+    <div class="col">
       <h2>{{_('Configuration')}}</h2>
       <div class="admin-detail-list">
         {{ detail_row(_('Calibre Database Directory'), config.config_calibre_dir) }}

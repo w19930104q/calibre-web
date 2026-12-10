@@ -34,6 +34,7 @@ def main():
     from .basic import basic
     from .opds import opds
     from .admin import admi
+    from .notification_admin import notification_admin
     from .gdrive import gdrive
     from .editbooks import editbook
     from .about import about
@@ -72,6 +73,7 @@ def main():
     app.register_blueprint(about)
     app.register_blueprint(shelf)
     app.register_blueprint(admi)
+    app.register_blueprint(notification_admin)
     app.register_blueprint(remotelogin)
     app.register_blueprint(meta)
     app.register_blueprint(gdrive)

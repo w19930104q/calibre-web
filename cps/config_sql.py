@@ -181,6 +181,22 @@ class _Settings(_Base):
     config_limiter_options = Column(String, default="")
     config_check_extensions = Column(Boolean, default=True)
 
+    # Event notifications (email and/or webhook outbox).
+    config_notifications_enabled = Column(Boolean, default=False)
+    config_notification_events = Column(
+        String,
+        default="book.imported,book.deleted,book.format_deleted,user.registered,"
+                "user.created,user.deleted",
+    )
+    config_notification_email_enabled = Column(Boolean, default=False)
+    config_notification_email_recipients = Column(String, default="")
+    config_notification_webhook_enabled = Column(Boolean, default=False)
+    config_notification_webhook_url = Column(String, default="")
+    config_notification_webhook_secret_e = Column(String)
+    config_notification_retry_max = Column(Integer, default=5)
+    config_notification_retry_interval = Column(Integer, default=30)
+    config_notification_timeout = Column(Integer, default=10)
+
     def __repr__(self):
         return self.__class__.__name__
 

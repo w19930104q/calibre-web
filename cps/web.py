@@ -40,7 +40,7 @@ from werkzeug.datastructures import Headers
 from werkzeug.security import generate_password_hash, check_password_hash
 
 from . import constants, logger, isoLanguages, services, limiter
-from . import db, ub, config, app
+from . import db, ub, config, app, notifications
 from . import calibre_db, kobo_sync_status
 from .search import render_search_results, render_adv_search_results
 from .gdriveutils import getFileFromEbooksFolder, do_gdrive_download
@@ -1342,6 +1342,20 @@ def register_post():
         try:
             ub.session.add(content)
             ub.session.commit()
+            notifications.emit_event(
+                notifications.EVENT_USER_REGISTERED,
+                event_key="user.registered:{}".format(content.id),
+                entity_type="user",
+                entity_id=content.id,
+                actor=content.name,
+                payload={
+                    "user_id": content.id,
+                    "name": nickname,
+                    "email": email,
+                    "locale": content.locale,
+                    "source": "public-registration",
+                },
+            )
             if feature_support['oauth']:
                 register_user_with_oauth(content)
             send_registration_mail(strip_whitespaces(to_save.get("email", "")), nickname, password, locale=content.locale)

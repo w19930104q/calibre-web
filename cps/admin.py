@@ -46,7 +46,7 @@ from sqlalchemy.sql.expression import func, or_, text
 
 from . import constants, logger, helper, services, cli_param, themes
 from . import db, calibre_db, ub, web_server, config, updater_thread, gdriveutils, \
-    kobo_sync_status, schedule
+    kobo_sync_status, schedule, notifications
 from .helper import check_valid_domain, send_test_mail, create_password_reset_token, send_password_reset_mail, \
     generate_password_hash, check_email, valid_email, check_username
 from .embed_helper import get_calibre_binarypath
@@ -1732,6 +1732,19 @@ def ldap_import_create_user(user, user_data):
     ub.session.add(content)
     try:
         ub.session.commit()
+        notifications.emit_event(
+            notifications.EVENT_USER_CREATED,
+            event_key="user.created:ldap:{}".format(content.id),
+            entity_type="user",
+            entity_id=content.id,
+            actor=getattr(current_user, "name", None),
+            payload={
+                "user_id": content.id,
+                "name": content.name,
+                "email": content.email,
+                "source": "ldap",
+            },
+        )
         return 1, None  # increase no of users
     except Exception as ex:
         log.warning("Failed to create LDAP user: %s - %s", user, ex)
@@ -2148,6 +2161,19 @@ def _handle_new_user(to_save, content, languages, translations, kobo_support):
         ub.session.commit()
         flash(_("User '%(user)s' created", user=content.name), category="success")
         log.debug("User {} created".format(content.name))
+        notifications.emit_event(
+            notifications.EVENT_USER_CREATED,
+            event_key="user.created:{}".format(content.id),
+            entity_type="user",
+            entity_id=content.id,
+            actor=getattr(current_user, "name", None),
+            payload={
+                "user_id": content.id,
+                "name": content.name,
+                "email": content.email,
+                "source": "admin",
+            },
+        )
         return redirect(url_for('admin.admin'))
     except IntegrityError:
         ub.session.rollback()
@@ -2165,6 +2191,9 @@ def _delete_user(content):
         if content.name != "Guest":
             # Delete all books on shelves belonging to the user, all user's shelves, download stats, read status,
             # and user itself
+            deleted_user_id = content.id
+            deleted_user_name = content.name
+            deleted_user_email = content.email
             ub.session.query(ub.ReadBook).filter(content.id == ub.ReadBook.user_id).delete()
             ub.session.query(ub.Downloads).filter(content.id == ub.Downloads.user_id).delete()
             for us in ub.session.query(ub.Shelf).filter(content.id == ub.Shelf.user_id):
@@ -2182,6 +2211,19 @@ def _delete_user(content):
                 ub.session.delete(kobo_entry)
             ub.session_commit()
             log.info("User {} deleted".format(content.name))
+            notifications.emit_event(
+                notifications.EVENT_USER_DELETED,
+                event_key="user.deleted:{}".format(deleted_user_id),
+                entity_type="user",
+                entity_id=deleted_user_id,
+                actor=getattr(current_user, "name", None),
+                payload={
+                    "user_id": deleted_user_id,
+                    "name": deleted_user_name,
+                    "email": deleted_user_email,
+                    "source": "admin",
+                },
+            )
             return _("User '%(nick)s' deleted", nick=content.name)
         else:
             # log.warning(_("Can't delete Guest User"))

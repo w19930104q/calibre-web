@@ -1,0 +1,201 @@
+{% extends theme("layout.html") %}
+
+{% macro status_badge(status) %}
+  {% set labels = {
+    'pending': _('Pending'),
+    'sending': _('Sending'),
+    'retrying': _('Retrying'),
+    'success': _('Delivered'),
+    'dead': _('Failed permanently'),
+    'failed': _('Failed'),
+    'partial': _('Partially delivered'),
+    'skipped': _('Skipped')
+  } %}
+  {% set classes = {
+    'pending': 'bg-secondary',
+    'sending': 'bg-info text-dark',
+    'retrying': 'bg-warning text-dark',
+    'success': 'bg-success',
+    'dead': 'bg-danger',
+    'failed': 'bg-danger',
+    'partial': 'bg-warning text-dark',
+    'skipped': 'bg-secondary'
+  } %}
+  <span class="badge {{ classes.get(status, 'bg-secondary') }}">{{ labels.get(status, status|replace('_', ' ') | title) }}</span>
+{% endmacro %}
+
+{% block body %}
+<div class="container-fluid admin-notifications px-0 px-lg-2">
+  <div class="row mb-4">
+    <div class="col">
+      <h1 class="h3 mb-2">{{ title }}</h1>
+      <p class="text-body-secondary mb-0">
+        {{ _('Send notifications for new books, account creation and deletions by email or webhook. Events are stored first, delivered in the background, retried with backoff, and kept as records.') }}
+      </p>
+    </div>
+  </div>
+
+  <div class="row g-4 align-items-start">
+    <form method="POST" class="col-12 col-xl-7" autocomplete="off">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+      <div class="card mb-3">
+        <div class="card-header fw-semibold">{{ _('General') }}</div>
+        <div class="card-body">
+          <div class="form-check form-switch mb-2">
+            <input class="form-check-input" type="checkbox" role="switch" name="notification_enabled" id="notification_enabled"
+                   {% if notification_settings.enabled %}checked{% endif %}>
+            <label class="form-check-label fw-semibold" for="notification_enabled">{{ _('Enable event notifications') }}</label>
+          </div>
+          <p class="text-body-secondary small mb-0">{{ _('The original upload, registration or deletion request is not blocked by delivery or retries.') }}</p>
+        </div>
+      </div>
+
+      <div class="card mb-3">
+        <div class="card-header fw-semibold">{{ _('Events') }}</div>
+        <div class="card-body">
+          <p class="text-body-secondary small">{{ _('Select the business events that should create a notification. The same event key is stored only once.') }}</p>
+          {% for event_type, metadata in event_catalog.items() %}
+          <div class="form-check mb-2">
+            <input class="form-check-input" type="checkbox" name="events" value="{{ event_type }}" id="event_{{ loop.index }}"
+                   {% if event_type in notification_settings.events %}checked{% endif %}>
+            <label class="form-check-label" for="event_{{ loop.index }}">
+              <strong>{{ metadata.label }}</strong>
+              <span class="text-body-secondary d-block small">{{ metadata.description }}</span>
+            </label>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+
+      <div class="card mb-3">
+        <div class="card-header fw-semibold d-flex justify-content-between align-items-center">
+          <span>{{ _('Email channel') }}</span>
+          <div class="form-check form-switch m-0">
+            <input class="form-check-input" type="checkbox" role="switch" name="notification_email_enabled" id="notification_email_enabled"
+                   {% if notification_settings.email_enabled %}checked{% endif %}>
+            <label class="form-check-label visually-hidden" for="notification_email_enabled">{{ _('Enable email notifications') }}</label>
+          </div>
+        </div>
+        <div class="card-body">
+          <label for="notification_email_recipients" class="form-label">{{ _('Notification recipients') }}</label>
+          <textarea class="form-control" id="notification_email_recipients" name="notification_email_recipients" rows="2"
+                    placeholder="admin@example.com, library@example.org">{{ notification_settings.email_recipients | join(', ') }}</textarea>
+          <div class="form-text">
+            {{ _('Separate multiple addresses with commas or semicolons. Email delivery uses the SMTP/Gmail settings on the') }}
+            <a href="{{ url_for('admin.edit_mailsettings') }}">{{ _('Email Server Settings') }}</a>.
+            {% if not mail_configured %}<span class="text-danger">{{ _('The outgoing email server is not fully configured.') }}</span>{% endif %}
+          </div>
+        </div>
+      </div>
+
+      <div class="card mb-3">
+        <div class="card-header fw-semibold d-flex justify-content-between align-items-center">
+          <span>{{ _('Webhook channel') }}</span>
+          <div class="form-check form-switch m-0">
+            <input class="form-check-input" type="checkbox" role="switch" name="notification_webhook_enabled" id="notification_webhook_enabled"
+                   {% if notification_settings.webhook_enabled %}checked{% endif %}>
+            <label class="form-check-label visually-hidden" for="notification_webhook_enabled">{{ _('Enable webhook notifications') }}</label>
+          </div>
+        </div>
+        <div class="card-body">
+          <label for="notification_webhook_url" class="form-label">{{ _('Webhook URL') }}</label>
+          <input type="url" class="form-control" id="notification_webhook_url" name="notification_webhook_url"
+                 value="{{ notification_settings.webhook_url }}" placeholder="https://example.com/hooks/calibre-web">
+          <label for="notification_webhook_secret" class="form-label mt-3">{{ _('Signing secret') }}</label>
+          <input type="password" class="form-control" id="notification_webhook_secret" name="notification_webhook_secret"
+                 autocomplete="new-password" placeholder="{{ _('Leave empty to keep the current secret') if webhook_secret_configured else _('Optional HMAC-SHA256 secret') }}">
+          <div class="form-text">
+            {{ _('The webhook receives a JSON POST. When a secret is set, the request includes an X-Calibre-Web-Signature header in the form sha256=HMAC.') }}
+          </div>
+        </div>
+      </div>
+
+      <div class="card mb-3">
+        <div class="card-header fw-semibold">{{ _('Retry and timeout') }}</div>
+        <div class="card-body">
+          <div class="row g-3">
+            <div class="col-12 col-md-4">
+              <label for="notification_retry_max" class="form-label">{{ _('Maximum attempts') }}</label>
+              <input type="number" min="1" max="20" step="1" class="form-control" id="notification_retry_max"
+                     name="notification_retry_max" value="{{ notification_settings.retry_max }}">
+            </div>
+            <div class="col-12 col-md-4">
+              <label for="notification_retry_interval" class="form-label">{{ _('Initial retry delay (seconds)') }}</label>
+              <input type="number" min="5" max="3600" step="5" class="form-control" id="notification_retry_interval"
+                     name="notification_retry_interval" value="{{ notification_settings.retry_interval }}">
+              <div class="form-text">{{ _('Delay doubles after each failed attempt, up to one hour.') }}</div>
+            </div>
+            <div class="col-12 col-md-4">
+              <label for="notification_timeout" class="form-label">{{ _('Request timeout (seconds)') }}</label>
+              <input type="number" min="1" max="60" step="1" class="form-control" id="notification_timeout"
+                     name="notification_timeout" value="{{ notification_settings.timeout }}">
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="admin-actions row row-cols-1 row-cols-md-3 gx-1 gy-2">
+        <div class="col">
+          <button type="submit" name="action" value="save" class="btn btn-primary w-100">{{ _('Save settings') }}</button>
+        </div>
+        <div class="col">
+          <button type="submit" name="action" value="test" class="btn btn-outline-secondary w-100">{{ _('Save and send test') }}</button>
+        </div>
+        <div class="col">
+          <a href="{{ url_for('admin.admin') }}" class="btn btn-outline-secondary w-100">{{ _('Back to admin') }}</a>
+        </div>
+      </div>
+    </form>
+
+    <div class="col-12 col-xl-5">
+      <div class="card">
+        <div class="card-header fw-semibold d-flex justify-content-between align-items-center">
+          <span>{{ _('Recent notification events') }}</span>
+          {% if failed_delivery_count %}<span class="badge bg-danger">{{ failed_delivery_count }} {{ _('dead deliveries') }}</span>{% endif %}
+        </div>
+        <div class="table-responsive">
+          <table class="table table-hover align-middle mb-0">
+            <thead>
+              <tr>
+                <th>{{ _('Time') }}</th>
+                <th>{{ _('Event') }}</th>
+                <th>{{ _('Status') }}</th>
+                <th class="text-end">{{ _('Attempts') }}</th>
+                <th class="text-end">{{ _('Actions') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for event in recent_events %}
+              <tr>
+                <td class="text-nowrap small">{{ event.created_at.strftime('%Y-%m-%d %H:%M') if event.created_at else '' }}</td>
+                <td>
+                  <a href="{{ url_for('notification_admin.event_detail', event_id=event.id) }}" class="fw-semibold text-decoration-none">
+                    {{ event_catalog.get(event.event_type, {}).get('label', event.event_type) }}
+                  </a>
+                  <div class="text-body-secondary small text-truncate" style="max-width: 220px;" title="{{ event.title }}">{{ event.title }}</div>
+                </td>
+                <td>{{ status_badge(event.status) }}</td>
+                <td class="text-end">{{ event.attempts }}</td>
+                <td class="text-end text-nowrap">
+                  <a class="btn btn-sm btn-outline-secondary py-0" href="{{ url_for('notification_admin.event_detail', event_id=event.id) }}">{{ _('Log') }}</a>
+                  {% if event.status in ['failed', 'partial'] %}
+                  <form method="post" action="{{ url_for('notification_admin.retry_event', event_id=event.id) }}" class="d-inline">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="btn btn-sm btn-outline-warning py-0">{{ _('Retry') }}</button>
+                  </form>
+                  {% endif %}
+                </td>
+              </tr>
+              {% else %}
+              <tr><td colspan="5" class="text-center text-body-secondary py-4">{{ _('No notification events have been recorded yet.') }}</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <p class="text-body-secondary small mt-2">{{ _('Delivery attempts, HTTP/SMTP results and error messages are available on each event log page.') }}</p>
+    </div>
+  </div>
+</div>
+{% endblock %}

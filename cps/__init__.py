@@ -131,6 +131,10 @@ def create_app():
 
     cli_param.init()
 
+    # Register notification ORM models before the application database tables
+    # are created or migrated.
+    from . import notifications
+
     ub.init_db(cli_param.settings_path)
     # pylint: disable=no-member
     encrypt_key, error = config_sql.get_encryption_key(os.path.dirname(cli_param.settings_path))
@@ -225,5 +229,6 @@ def create_app():
     from .schedule import register_scheduled_tasks, register_startup_tasks
     register_scheduled_tasks(config.schedule_reconnect)
     register_startup_tasks()
+    notifications.register_retry_scheduler()
 
     return app
