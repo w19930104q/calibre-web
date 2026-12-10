@@ -4816,3 +4816,144 @@ msgstr "这个任务将被取消。此任务所有的更改都将被保存。"
 msgid "If this is a scheduled task, it will be re-ran during the next scheduled time."
 msgstr "如果这是计划任务，则将在下一个计划的时间内重新运行。"
 
+
+msgid "Find Duplicate Books"
+msgstr "查找重复书籍"
+
+msgid "Duplicate Books"
+msgstr "重复书籍"
+
+msgid "Groups are matched from normalized title and author. Review the metadata comparison, choose the entry to keep, and merge the remaining entries."
+msgstr "系统按归一化后的标题和作者识别疑似重复组。请查看元数据对比，选择要保留的条目，然后合并其余条目。"
+
+msgid "Filter title or author"
+msgstr "筛选标题或作者"
+
+msgid "Filter"
+msgstr "筛选"
+
+msgid "Reset"
+msgstr "重置"
+
+msgid "Each merge stores a metadata backup and moves removed book folders into the operation backup."
+msgstr "每次合并都会保存元数据备份，并将被移除书籍的文件夹移动到操作备份中。"
+
+msgid "Scanned %(books)s books in %(elapsed)s ms; %(groups)s groups / %(duplicates)s duplicate entries."
+msgstr "已扫描 %(books)s 本书，用时 %(elapsed)s 毫秒；发现 %(groups)s 个重复组、%(duplicates)s 个重复条目。"
+
+msgid "Title and author"
+msgstr "标题与作者"
+
+msgid "Copies"
+msgstr "副本数"
+
+msgid "Formats"
+msgstr "格式"
+
+msgid "Match"
+msgstr "匹配方式"
+
+msgid "Action"
+msgstr "操作"
+
+msgid "Exact normalized"
+msgstr "归一化后完全一致"
+
+msgid "Similar normalized"
+msgstr "归一化后相似"
+
+msgid "Compare and merge"
+msgstr "对比并合并"
+
+msgid "No suspected duplicate groups match the current filter."
+msgstr "当前筛选条件下没有匹配的疑似重复组。"
+
+msgid "Duplicate groups pagination"
+msgstr "重复组分页"
+
+msgid "Recent merge operations"
+msgstr "最近的合并操作"
+
+msgid "Time"
+msgstr "时间"
+
+msgid "Operator"
+msgstr "操作者"
+
+msgid "Kept"
+msgstr "保留条目"
+
+msgid "Removed"
+msgstr "移除条目"
+
+msgid "Operation status"
+msgstr "操作状态"
+
+msgid "Undo"
+msgstr "撤销"
+
+msgid "Committed"
+msgstr "已合并"
+
+msgid "Undone"
+msgstr "已撤销"
+
+msgid "No merge operations yet."
+msgstr "暂无合并操作。"
+
+msgid "Compare duplicate entries"
+msgstr "对比重复条目"
+
+msgid "Loading metadata comparison…"
+msgstr "正在加载元数据对比…"
+
+msgid "Merge with selected book"
+msgstr "合并到所选书籍"
+
+msgid "Could not load the comparison."
+msgstr "无法加载对比数据。"
+
+msgid "Merge failed."
+msgstr "合并失败。"
+
+msgid "Undo failed."
+msgstr "撤销失败。"
+
+msgid "Merge all other entries into the selected book? A metadata backup and undo record will be created."
+msgstr "将其他所有条目合并到所选书籍？系统会创建元数据备份和撤销记录。"
+
+msgid "Undo this merge? The removed entries, metadata and files will be restored."
+msgstr "撤销此次合并？将恢复被移除的条目、元数据和文件。"
+
+msgid "Merging…"
+msgstr "正在合并…"
+
+msgid "Undoing…"
+msgstr "正在撤销…"
+
+msgid "Recommended"
+msgstr "推荐"
+
+msgid "Choose the entry to keep"
+msgstr "选择要保留的条目"
+
+msgid "Field"
+msgstr "字段"
+
+msgid "Edit metadata"
+msgstr "编辑元数据"
+
+msgid "Merge completed. Refreshing the duplicate list…"
+msgstr "合并完成，正在刷新重复列表…"
+
+msgid "Undo completed. Refreshing the duplicate list…"
+msgstr "撤销完成，正在刷新重复列表…"
+
+msgid "Calibre database is not configured"
+msgstr "尚未配置 Calibre 数据库"
+
+msgid "Merge failed: %(error)s"
+msgstr "合并失败：%(error)s"
+
+msgid "Undo failed: %(error)s"
+msgstr "撤销失败：%(error)s"

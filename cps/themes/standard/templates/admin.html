@@ -180,6 +180,11 @@
       <h2 class="h4 mb-3">{{_('Administration')}}</h2>
       <div class="admin-actions row row-cols-1 row-cols-md-2 row-cols-lg-3 gx-1 gy-2">
         <div class="col">
+          <a class="btn btn-outline-secondary w-100" id="duplicate_books" href="{{url_for('duplicates.duplicates_page')}}">
+            <i class="bi bi-files" aria-hidden="true"></i> {{_('Find Duplicate Books')}}
+          </a>
+        </div>
+        <div class="col">
           <a class="btn btn-outline-secondary w-100" id="debug" href="{{url_for('admin.download_debug')}}">{{_('Download Debug Package')}}</a>
         </div>
         <div class="col">

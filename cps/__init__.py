@@ -226,4 +226,10 @@ def create_app():
     register_scheduled_tasks(config.schedule_reconnect)
     register_startup_tasks()
 
+    # Duplicate detection and reversible merge UI/API.  Registering here keeps
+    # the feature available to application factories and test clients as well
+    # as the command-line entry point.
+    from .duplicates import duplicates_bp
+    app.register_blueprint(duplicates_bp)
+
     return app

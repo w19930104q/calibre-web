@@ -1,0 +1,406 @@
+{% extends theme("layout.html") %}
+
+{% block header %}
+<style>
+  .duplicate-compare-table th,
+  .duplicate-compare-table td { vertical-align: top; min-width: 170px; }
+  .duplicate-compare-table .book-column { min-width: 220px; background: var(--bs-body-bg); }
+  .duplicate-compare-table .comment-cell { white-space: pre-wrap; max-width: 360px; }
+  .duplicate-group-row td { vertical-align: middle; }
+  .duplicate-modal-body { max-height: calc(100vh - 220px); overflow: auto; }
+</style>
+{% endblock %}
+
+{% block body %}
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<div class="duplicate-manager">
+  <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
+    <div>
+      <h2 class="h4 mb-1">{{ _('Duplicate Books') }}</h2>
+      <p class="text-body-secondary mb-0">
+        {{ _('Groups are matched from normalized title and author. Review the metadata comparison, choose the entry to keep, and merge the remaining entries.') }}
+      </p>
+    </div>
+    <form class="d-flex flex-wrap gap-2 align-items-center" method="get">
+      <input type="hidden" name="per_page" value="{{ scan.per_page }}">
+      <input class="form-control form-control-sm" type="search" name="q" value="{{ query }}"
+             placeholder="{{ _('Filter title or author') }}" aria-label="{{ _('Filter title or author') }}">
+      <button class="btn btn-outline-primary btn-sm" type="submit">{{ _('Filter') }}</button>
+      <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('duplicates.duplicates_page') }}">{{ _('Reset') }}</a>
+    </form>
+  </div>
+
+  <div class="alert alert-info d-flex flex-wrap gap-x-3 gap-y-1 align-items-center mb-3 py-2">
+    <span><i class="bi bi-shield-check"></i> {{ _('Each merge stores a metadata backup and moves removed book folders into the operation backup.') }}</span>
+    <span class="ms-auto text-body-secondary small">
+      {{ _('Scanned %(books)s books in %(elapsed)s ms; %(groups)s groups / %(duplicates)s duplicate entries.',
+            books=scan.book_count, elapsed=scan.elapsed_ms, groups=scan.total_groups, duplicates=scan.total_duplicate_books) }}
+    </span>
+  </div>
+  <div id="duplicateAlert" class="alert d-none" role="alert"></div>
+
+  <div class="table-responsive">
+    <table class="table table-hover align-middle duplicate-groups-table">
+      <thead>
+        <tr>
+          <th>{{ _('Title and author') }}</th>
+          <th>{{ _('Copies') }}</th>
+          <th>{{ _('Formats') }}</th>
+          <th>{{ _('Match') }}</th>
+          <th class="text-end">{{ _('Action') }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for group in groups %}
+        <tr class="duplicate-group-row" data-group-id="{{ group.id }}">
+          <td>
+            <div class="fw-semibold">{{ group.title }}</div>
+            <div class="text-body-secondary small">{{ group.authors | join(', ') }}</div>
+            <div class="text-muted small">ID: {{ group.book_ids | join(', ') }}</div>
+          </td>
+          <td><span class="badge bg-primary rounded-pill">{{ group.count }}</span></td>
+          <td>
+            {% for file_format in group.formats %}
+            <span class="badge bg-light text-dark border me-1 mb-1">{{ file_format }}</span>
+            {% endfor %}
+          </td>
+          <td>
+            <span class="badge {{ 'bg-success' if group.match_type == 'exact' else 'bg-warning text-dark' }}">
+              {{ _('Exact normalized') if group.match_type == 'exact' else _('Similar normalized') }}
+            </span>
+            <span class="small text-body-secondary ms-1">{{ group.confidence }}</span>
+          </td>
+          <td class="text-end">
+            <button type="button" class="btn btn-primary btn-sm compare-duplicates"
+                    data-ids='{{ group.book_ids | tojson }}'>
+              <i class="bi bi-columns-gap" aria-hidden="true"></i> {{ _('Compare and merge') }}
+            </button>
+          </td>
+        </tr>
+        {% else %}
+        <tr>
+          <td colspan="5" class="text-center text-body-secondary py-5">
+            <i class="bi bi-check2-circle d-block fs-1 mb-2"></i>
+            {{ _('No suspected duplicate groups match the current filter.') }}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {% if scan.pages > 1 %}
+  <nav aria-label="{{ _('Duplicate groups pagination') }}" class="mt-2">
+    <ul class="pagination pagination-sm justify-content-center">
+      {% set query_suffix = '&q=' ~ query | urlencode if query else '' %}
+      {% set per_page_suffix = '&per_page=' ~ scan.per_page %}
+      <li class="page-item {% if scan.page <= 1 %}disabled{% endif %}">
+        <a class="page-link" href="?page={{ scan.page - 1 }}{{ query_suffix }}{{ per_page_suffix }}">{{ _('Previous') }}</a>
+      </li>
+      <li class="page-item active" aria-current="page">
+        <span class="page-link">{{ scan.page }} / {{ scan.pages }}</span>
+      </li>
+      <li class="page-item {% if scan.page >= scan.pages %}disabled{% endif %}">
+        <a class="page-link" href="?page={{ scan.page + 1 }}{{ query_suffix }}{{ per_page_suffix }}">{{ _('Next') }}</a>
+      </li>
+    </ul>
+  </nav>
+  {% endif %}
+
+  <h3 class="h5 mt-4 mb-2">{{ _('Recent merge operations') }}</h3>
+  <div class="table-responsive">
+    <table class="table table-sm table-striped align-middle">
+      <thead>
+        <tr>
+          <th>{{ _('Time') }}</th>
+          <th>{{ _('Operator') }}</th>
+          <th>{{ _('Kept') }}</th>
+          <th>{{ _('Removed') }}</th>
+          <th>{{ _('Operation status') }}</th>
+          <th class="text-end">{{ _('Undo') }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for operation in operations %}
+        <tr data-operation-id="{{ operation.operation_id }}">
+          <td class="small">{{ operation.created_at }}</td>
+          <td>{{ operation.operator }}</td>
+          <td>#{{ operation.keep_id }}</td>
+          <td class="small">{{ operation.source_ids | join(', ') }}</td>
+          <td>
+            {% if operation.status == 'committed' %}
+            <span class="badge bg-success">{{ _('Committed') }}</span>
+            {% elif operation.status == 'undone' %}
+            <span class="badge bg-secondary">{{ _('Undone') }}</span>
+            {% elif operation.status == 'failed' %}
+            <span class="badge bg-danger">{{ _('Failed') }}</span>
+            {% else %}
+            <span class="badge bg-warning text-dark">{{ operation.status }}</span>
+            {% endif %}
+          </td>
+          <td class="text-end">
+            {% if operation.status == 'committed' and can_merge %}
+            <button type="button" class="btn btn-outline-warning btn-sm undo-operation"
+                    data-operation-id="{{ operation.operation_id }}">
+              <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> {{ _('Undo') }}
+            </button>
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr>
+          <td colspan="6" class="text-center text-body-secondary py-3">{{ _('No merge operations yet.') }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="modal fade" id="compareModal" tabindex="-1" aria-labelledby="compareModalTitle" aria-hidden="true">
+  <div class="modal-dialog modal-xl modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="compareModalTitle">{{ _('Compare duplicate entries') }}</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="{{ _('Close') }}"></button>
+      </div>
+      <div class="modal-body duplicate-modal-body">
+        <div id="compareLoading" class="text-center py-5">
+          <div class="spinner-border text-primary" role="status"></div>
+          <div class="mt-2 text-body-secondary">{{ _('Loading metadata comparison…') }}</div>
+        </div>
+        <div id="compareError" class="alert alert-danger d-none" role="alert"></div>
+        <div id="compareContent" class="d-none"></div>
+      </div>
+      <div class="modal-footer flex-wrap gap-2">
+        <span id="mergeHint" class="me-auto text-body-secondary small"></span>
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">{{ _('Cancel') }}</button>
+        {% if can_merge %}
+        <button type="button" id="confirmMergeBtn" class="btn btn-danger">
+          <i class="bi bi-files" aria-hidden="true"></i> {{ _('Merge with selected book') }}
+        </button>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block js %}
+<script>
+(function () {
+  const I18N = {{ {
+    'loadFailed': _('Could not load the comparison.'),
+    'mergeFailed': _('Merge failed.'),
+    'undoFailed': _('Undo failed.'),
+    'confirmMerge': _('Merge all other entries into the selected book? A metadata backup and undo record will be created.'),
+    'confirmUndo': _('Undo this merge? The removed entries, metadata and files will be restored.'),
+    'merging': _('Merging…'),
+    'undoing': _('Undoing…'),
+    'recommended': _('Recommended'),
+    'chooseKeep': _('Choose the entry to keep'),
+    'field': _('Field'),
+    'editMetadata': _('Edit metadata'),
+    'mergeDone': _('Merge completed. Refreshing the duplicate list…'),
+    'undoDone': _('Undo completed. Refreshing the duplicate list…')
+  } | tojson }};
+
+  const compareModalElement = document.getElementById('compareModal');
+  const compareModal = bootstrap.Modal.getOrCreateInstance(compareModalElement);
+  const loading = document.getElementById('compareLoading');
+  const errorBox = document.getElementById('compareError');
+  const content = document.getElementById('compareContent');
+  const mergeButton = document.getElementById('confirmMergeBtn');
+  const mergeHint = document.getElementById('mergeHint');
+  let currentIds = [];
+
+  function postJson(url, payload) {
+    return $.ajax({
+      url: url,
+      method: 'POST',
+      contentType: 'application/json; charset=utf-8',
+      dataType: 'json',
+      data: JSON.stringify(payload || {})
+    });
+  }
+
+  function showModalError(message) {
+    loading.classList.add('d-none');
+    content.classList.add('d-none');
+    errorBox.textContent = message || I18N.loadFailed;
+    errorBox.classList.remove('d-none');
+  }
+
+  function showPageAlert(category, message) {
+    const box = document.getElementById('duplicateAlert');
+    box.className = 'alert alert-' + category;
+    box.textContent = message;
+  }
+
+  function textCell(value, extraClass) {
+    const cell = $('<td></td>').text(value === null || value === undefined ? '' : String(value));
+    if (extraClass) cell.addClass(extraClass);
+    return cell[0];
+  }
+
+  function renderComparison(data) {
+    const books = data.books || [];
+    const rows = [
+      ['ID', (book) => book.id],
+      ['Title', (book) => book.title || ''],
+      ['Authors', (book) => (book.authors || []).map((author) => author.name).join(', ')],
+      ['Title sort', (book) => book.sort || ''],
+      ['Author sort', (book) => book.author_sort || ''],
+      ['Publisher', (book) => (book.publishers || []).join(', ')],
+      ['Series', (book) => (book.series || []).map((series) => series.name).join(', ')],
+      ['Series index', (book) => book.series_index || ''],
+      ['Tags', (book) => (book.tags || []).join(', ')],
+      ['Languages', (book) => (book.languages || []).map((language) => language.code).join(', ')],
+      ['Ratings', (book) => (book.ratings || []).join(', ')],
+      ['Identifiers', (book) => (book.identifiers || []).map((item) => item.type + ': ' + item.val).join(', ')],
+      ['Formats', (book) => (book.data || []).map((item) => item.format + ' (' + item.uncompressed_size + ' bytes)').join(', ')],
+      ['Comments', (book) => book.comments || '', 'comment-cell'],
+      ['Path', (book) => book.path || ''],
+      ['UUID', (book) => book.uuid || ''],
+      ['Cover', (book) => book.has_cover ? '✓' : ''],
+      ['Added', (book) => book.timestamp || ''],
+      ['Modified', (book) => book.last_modified || '']
+    ];
+    const customLabels = [...new Set(books.flatMap((book) => (book.custom_fields || []).map((field) => field.label)))];
+    customLabels.forEach((label) => {
+      rows.push([label, (book) => {
+        const field = (book.custom_fields || []).find((item) => item.label === label);
+        if (!field || field.value === null || field.value === undefined) return '';
+        return Array.isArray(field.value) ? field.value.join(', ') : String(field.value);
+      }]);
+    });
+
+    const table = $('<table class="table table-bordered table-sm duplicate-compare-table mb-0"></table>');
+    const header = $('<thead></thead>').append($('<tr></tr>').append($('<th></th>').text(I18N.field)));
+    books.forEach((book) => {
+      const heading = $('<th class="book-column"></th>');
+      const radioWrap = $('<div class="form-check mb-1"></div>');
+      const radio = $('<input type="radio" name="keep_id" class="form-check-input keep-radio">')
+        .attr('value', book.id)
+        .prop('checked', Boolean(book.recommended));
+      const radioLabel = $('<label class="form-check-label fw-bold"></label>').text('#' + book.id);
+      radioWrap.append(radio, radioLabel);
+      if (book.recommended) {
+        radioWrap.append(' ').append($('<span class="badge bg-success ms-1"></span>').text(I18N.recommended));
+      }
+      heading.append(radioWrap);
+      heading.append($('<div class="fw-semibold"></div>').text(book.title || ''));
+      heading.append($('<div class="small text-body-secondary"></div>').text((book.authors || []).map((a) => a.name).join(', ')));
+      heading.append($('<a class="small" target="_blank" rel="noopener"></a>')
+        .attr('href', '/admin/book/' + book.id).text(I18N.editMetadata));
+      header.find('tr').append(heading);
+    });
+    table.append(header);
+
+    const body = $('<tbody></tbody>');
+    rows.forEach(([label, getter, extraClass]) => {
+      const row = $('<tr></tr>').append($('<th scope="row" class="text-body-secondary"></th>').text(label));
+      books.forEach((book) => row.append(textCell(getter(book), extraClass)));
+      body.append(row);
+    });
+    table.append(body);
+
+    content.empty().append(table).removeClass('d-none');
+    loading.addClass('d-none');
+    errorBox.addClass('d-none');
+    updateMergeHint();
+  }
+
+  function selectedKeepId() {
+    const checked = document.querySelector('.keep-radio:checked');
+    return checked ? Number(checked.value) : null;
+  }
+
+  function updateMergeHint() {
+    const keepId = selectedKeepId();
+    if (keepId) {
+      mergeHint.textContent = I18N.chooseKeep + ': #' + keepId + '; ' + (currentIds.length - 1) + ' entries will be removed.';
+    } else {
+      mergeHint.textContent = I18N.chooseKeep;
+    }
+  }
+
+  function openComparison(ids) {
+    currentIds = ids.map(Number);
+    loading.classList.remove('d-none');
+    errorBox.classList.add('d-none');
+    content.addClass('d-none').empty();
+    if (mergeButton) mergeButton.disabled = false;
+    compareModal.show();
+    postJson('{{ url_for("duplicates.compare_books") }}', { book_ids: currentIds })
+      .done(renderComparison)
+      .fail((xhr) => showModalError((xhr.responseJSON && xhr.responseJSON.message) || I18N.loadFailed));
+  }
+
+  $(document).on('click', '.compare-duplicates', function () {
+    let ids;
+    try {
+      ids = JSON.parse($(this).attr('data-ids') || '[]');
+    } catch (error) {
+      ids = [];
+    }
+    openComparison(ids);
+  });
+
+  $(document).on('change', '.keep-radio', updateMergeHint);
+
+  if (mergeButton) {
+    mergeButton.addEventListener('click', function () {
+      const keepId = selectedKeepId();
+      if (!keepId) return;
+      const sourceIds = currentIds.filter((id) => id !== keepId);
+      if (!window.confirm(I18N.confirmMerge)) return;
+      mergeButton.disabled = true;
+      const originalText = mergeButton.innerHTML;
+      mergeButton.textContent = I18N.merging;
+      postJson('{{ url_for("duplicates.merge_duplicate_group") }}', {
+        keep_id: keepId,
+        source_ids: sourceIds
+      })
+        .done((data) => {
+          if (!data.success) {
+            showModalError(data.message || I18N.mergeFailed);
+            mergeButton.disabled = false;
+            mergeButton.innerHTML = originalText;
+            return;
+          }
+          compareModal.hide();
+          showPageAlert('success', I18N.mergeDone);
+          window.setTimeout(() => window.location.reload(), 1000);
+        })
+        .fail((xhr) => {
+          showModalError((xhr.responseJSON && xhr.responseJSON.message) || I18N.mergeFailed);
+          mergeButton.disabled = false;
+          mergeButton.innerHTML = originalText;
+        });
+    });
+  }
+
+  $(document).on('click', '.undo-operation', function () {
+    const operationId = $(this).attr('data-operation-id');
+    if (!operationId || !window.confirm(I18N.confirmUndo)) return;
+    const button = $(this);
+    button.prop('disabled', true).text(I18N.undoing);
+    postJson('{{ url_for("duplicates.undo_duplicate_merge", operation_id="__OPERATION_ID__") }}'.replace('__OPERATION_ID__', encodeURIComponent(operationId)), {})
+      .done((data) => {
+        if (!data.success) {
+          showPageAlert('danger', data.message || I18N.undoFailed);
+          button.prop('disabled', false).text('Undo');
+          return;
+        }
+        showPageAlert('success', I18N.undoDone);
+        window.setTimeout(() => window.location.reload(), 1000);
+      })
+      .fail((xhr) => {
+        showPageAlert('danger', (xhr.responseJSON && xhr.responseJSON.message) || I18N.undoFailed);
+        button.prop('disabled', false).text('Undo');
+      });
+  });
+})();
+</script>
+{% endblock %}
